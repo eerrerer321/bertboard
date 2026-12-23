@@ -282,6 +282,83 @@ namespace Jevboard
             return null;
         }
 
+        public delegate List<int> SuspectFinder(string context, string sentence, out string better);
+
+        // Windows whose text does not follow the IME's caret; the quick walk is not tried there again.
+        static readonly HashSet<long> noQuick = new HashSet<long>();
+
+        // The IME needs ~0.2 s to open and close its list, so the full walk costs that for every character. When the
+        // editor exposes the composition text, it is what lies between the caret after End and the caret after Home;
+        // the scorer then names the suspicious offsets and only those lists are opened. Any doubt returns null and the
+        // caller does the full walk. `exact` is true when the text came from UIA TextPattern.
+        public static List<Position> QuickHarvest(IntPtr popup, IntPtr focus, SuspectFinder suspects, Func<bool> aborted, out string sentence, out string committed, out bool exact)
+        {
+            sentence = committed = null; exact = false;
+            Stopwatch clock = Stopwatch.StartNew();
+            if (noQuick.Contains(focus.ToInt64()) || !CloseList(popup)) return null;
+            Native.Tap(Native.VK_END);
+            Thread.Sleep(40);
+            string end = ReadBeforeCaret(focus);
+            exact = end != null;
+            if (!exact) end = ReadRichEdit(focus);
+            if (string.IsNullOrEmpty(end)) { noQuick.Add(focus.ToInt64()); return null; }
+            Native.Tap(Native.VK_HOME);
+            string start = WaitForText(focus, exact, delegate(string t) { return t.Length < end.Length && end.StartsWith(t, StringComparison.Ordinal); }, aborted);
+            if (aborted()) return null;
+            if (start == null) { noQuick.Add(focus.ToInt64()); Log.Write("quick harvest: caret not visible in the text"); return null; }
+            sentence = end.Substring(start.Length); committed = start;
+            if (sentence.Length > 40) return null;
+            foreach (char ch in sentence) if (char.IsSurrogate(ch) || char.IsControl(ch)) return null;
+            long textMs = clock.ElapsedMilliseconds;
+            string better;
+            List<int> offsets = suspects(start.Length > 40 ? start.Substring(start.Length - 40) : start, sentence, out better);
+            if (offsets == null || better == null || better.Length != sentence.Length) return null;
+            long scoreMs = clock.ElapsedMilliseconds;
+            int covered = 0;   // offsets before this are already answered by a word in the previous list
+            List<Position> positions = new List<Position>();
+            int at = 0;
+            foreach (int offset in offsets)
+            {
+                if (aborted()) return null;
+                if (offset < covered) continue;
+                for (; at < offset; at++) Native.Tap(Native.VK_RIGHT);
+                Native.Tap(Native.VK_DOWN);
+                List<string> page = WaitForPage(popup, 800);
+                if (page == null) { Log.Write("quick harvest: no list at " + offset); return null; }
+                Native.RECT rect; Native.GetWindowRect(popup, out rect);
+                if (!CloseList(popup)) return null;
+                char expected = sentence[offset];
+                if (!page.Exists(delegate(string item) { return item.Length > 0 && item[0] == expected; })) { Log.Write("quick harvest: list does not match the text at " + offset); return null; }
+                positions.Add(new Position { Offset = offset, Items = page, Rect = rect });
+                if (offset + 2 <= better.Length && page.Contains(better.Substring(offset, 2))) covered = offset + 2;
+            }
+            long listMs = clock.ElapsedMilliseconds;
+            Native.Tap(Native.VK_END);
+            if (WaitForText(focus, exact, delegate(string t) { return t == end; }, aborted) == null) { Log.Write("quick harvest: text changed"); return null; }
+            Log.Write("quick harvest ms: text=" + textMs + " score=" + (scoreMs - textMs) + " lists=" + (listMs - scoreMs) + " check=" + (clock.ElapsedMilliseconds - listMs));
+            return positions;
+        }
+
+        static string ReadRichEdit(IntPtr focus)
+        {
+            return Native.ClassName(focus).IndexOf("RICHEDIT", StringComparison.OrdinalIgnoreCase) < 0 ? null : ReadContext(focus, 65536);
+        }
+
+        // Editors update their text asynchronously; the wanted value must be read twice in a row.
+        static string WaitForText(IntPtr focus, bool exact, Predicate<string> wanted, Func<bool> aborted)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            string previous = null;
+            while (sw.ElapsedMilliseconds < 300 && !aborted())
+            {
+                string text = exact ? ReadBeforeCaret(focus) : ReadRichEdit(focus);
+                if (text != null && wanted(text)) { if (text == previous) return text; previous = text; }
+                else previous = null;
+                Thread.Sleep(15);
+            }
+            return null;
+        }
+
         // The anchor was met after `tail.Count + 1` Left presses from the end, so the composition has
         // anchor.Offset + tail.Count + 1 characters; each tail entry m sits at offset length - m.
         public static List<Position> MergeTail(List<Position> forward, Position anchor, List<KeyValuePair<int, Position>> tail)

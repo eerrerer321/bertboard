@@ -685,11 +685,13 @@ namespace Jevboard.Tests
 
         public static void Run()
         {
-            string key = Settings.LoadKey();
-            if (key == null) { Console.WriteLine("live evaluation skipped: no Jev API key saved"); return; }
+            if (!LocalServer.Healthy()) { Console.WriteLine("live evaluation skipped: local BERT server is not running"); return; }
             int fixedCount = 0, keptCount = 0;
-            foreach (Case c in Cases)
+            // Four sentences at a time: the local server batches them.
+            string[] lines = new string[Cases.Length];
+            System.Threading.Tasks.Parallel.For(0, Cases.Length, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 4 }, delegate(int n)
             {
+                Case c = Cases[n];
                 string wrongSentence = c.Sentence.Substring(0, c.Offset) + c.Wrong + c.Sentence.Substring(c.Offset + c.Wrong.Length);
                 List<string> wrongFirst = new List<string> { c.Wrong, c.Correct }; wrongFirst.AddRange(c.Extras);
                 List<string> correctFirst = new List<string> { c.Correct, c.Wrong }; correctFirst.AddRange(c.Extras);
@@ -697,10 +699,11 @@ namespace Jevboard.Tests
                 List<Change> keep = Ask(c.Sentence, c.Offset, correctFirst);
                 bool fixedOk = fix != null && App.IncludedCount(fix) == 1 && fix[0].Included && fix[0].Text == c.Correct;
                 bool keptOk = keep != null && App.IncludedCount(keep) == 0;
-                if (fixedOk) fixedCount++;
-                if (keptOk) keptCount++;
-                Console.WriteLine((fixedOk ? "✓" : "✗") + (keptOk ? "✓" : "✗") + "  " + c.Sentence + "  錯字起跑→" + Describe(fix) + "  正確起跑→" + Describe(keep));
-            }
+                if (fixedOk) Interlocked.Increment(ref fixedCount);
+                if (keptOk) Interlocked.Increment(ref keptCount);
+                lines[n] = ((fixedOk ? "✓" : "✗") + (keptOk ? "✓" : "✗") + "  " + c.Sentence + "  錯字起跑→" + Describe(fix) + "  正確起跑→" + Describe(keep));
+            });
+            foreach (string line in lines) Console.WriteLine(line);
             Console.WriteLine("錯字起跑會修正 " + fixedCount + "/" + Cases.Length + "，正確起跑不改壞 " + keptCount + "/" + Cases.Length);
             RunMulti();
         }
@@ -727,7 +730,7 @@ namespace Jevboard.Tests
 
         static List<Change> Refine(Snapshot s, bool verbose)
         {
-            string key = Settings.LoadKey(); string error = null; int round = 0;
+            string error = null; int round = 0;
             List<Change> changes = App.Refine(s, delegate(string state, List<JevClient.Question> questions)
             {
                 round++;
@@ -743,7 +746,7 @@ namespace Jevboard.Tests
                         Console.WriteLine("          " + string.Join(" | ", opts.ToArray()));
                     }
                 }
-                Dictionary<string, JevClient.Answer> answers = JevClient.AskSync(key, state, questions, 15000, out error);
+                Dictionary<string, JevClient.Answer> answers = JevClient.AskSync(null, state, questions, 15000, out error);
                 if (verbose && answers != null)
                 {
                     StringBuilder sb = new StringBuilder("      round " + round + ":");

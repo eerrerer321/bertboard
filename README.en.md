@@ -1,4 +1,8 @@
-# Jevboard
+# bertboard
+
+> **bertboard is a fork of [AsheeHuang/Jevboard](https://github.com/AsheeHuang/Jevboard).** It replaces the online Jev API with a BERT masked language model running locally (no network, no API key), opens only the candidate lists of suspicious characters, and applies confident corrections without asking for Tab. It additionally needs Python with `onnxruntime` and `numpy`; run `download-models.ps1` once before starting.
+>
+> **The rest of this page is the original author's description of the upstream version.** For this fork, see the [Chinese README](README.md).
 
 [繁體中文](README.md) ・ English
 

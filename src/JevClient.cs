@@ -12,7 +12,7 @@ namespace Jevboard
     // One request carrying one Choice question per composition offset. https://docs.typesafe.ai/primitives/choice
     static class JevClient
     {
-        const string Endpoint = "https://api.typesafe.ai/v1/systemone";
+        const string Endpoint = LocalServer.BaseUrl + "/v1/systemone";   // local BERT scorer; same request shape as Jev
 
         public class Question
         {
@@ -34,6 +34,32 @@ namespace Jevboard
             return failure == null ? result : null;
         }
 
+        // Offsets of `current` where a homophone fits better, or null on failure; `better` is the sentence with them replaced.
+        public static List<int> Suspects(string context, string current, out string better)
+        {
+            better = null;
+            try
+            {
+                Dictionary<string, object> body = new Dictionary<string, object>();
+                body["context"] = context; body["current"] = current;
+                byte[] payload = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(body));
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(LocalServer.BaseUrl + "/suspects");
+                request.Method = "POST"; request.ContentType = "application/json"; request.Proxy = null; request.ServicePoint.Expect100Continue = false;
+                request.Timeout = 5000; request.ReadWriteTimeout = 5000;
+                using (Stream st = request.GetRequestStream()) st.Write(payload, 0, payload.Length);
+                using (WebResponse response = request.GetResponse())
+                using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                {
+                    Dictionary<string, object> root = new JavaScriptSerializer().DeserializeObject(reader.ReadToEnd()) as Dictionary<string, object>;
+                    List<int> offsets = new List<int>();
+                    foreach (object o in (object[])root["offsets"]) offsets.Add(Convert.ToInt32(o));
+                    better = root["better"] as string;
+                    return offsets;
+                }
+            }
+            catch (Exception ex) { Log.Write("suspects failed: " + ex.GetType().Name); return null; }
+        }
+
         public class Answer
         {
             public bool Ok;
@@ -47,7 +73,7 @@ namespace Jevboard
         {
             Dictionary<string, object> body = new Dictionary<string, object>();
             body["state"] = state;
-            body["model"] = "jev-latest";
+            body["model"] = "bert-base-chinese";
             Dictionary<string, object> qs = new Dictionary<string, object>();
             Dictionary<string, HashSet<string>> ids = new Dictionary<string, HashSet<string>>();
             foreach (Question q in questions)
@@ -55,7 +81,7 @@ namespace Jevboard
                 Dictionary<string, object> criteria = new Dictionary<string, object>();
                 foreach (KeyValuePair<string, string> o in q.Options) criteria[o.Key] = o.Value;
                 Dictionary<string, object> question = new Dictionary<string, object>();
-                question["type"] = "choice"; question["instructions"] = q.Instructions; question["criteria"] = criteria;
+                question["type"] = "choice"; question["instructions"] = q.Instructions; question["criteria"] = criteria; question["keep"] = q.KeepId;
                 qs[q.Id] = question;
                 ids[q.Id] = new HashSet<string>(criteria.Keys);
             }
@@ -72,7 +98,9 @@ namespace Jevboard
                     HttpWebRequest request = (HttpWebRequest)WebRequest.Create(Endpoint);
                     request.Method = "POST";
                     request.ContentType = "application/json";
-                    request.Headers["Authorization"] = "Bearer " + apiKey;
+                    request.Proxy = null;   // loopback only
+                    request.ServicePoint.Expect100Continue = false;   // the local server never answers it; waiting costs ~0.4 s
+                    if (apiKey != null) request.Headers["Authorization"] = "Bearer " + apiKey;
                     request.Timeout = timeoutMs; request.ReadWriteTimeout = timeoutMs;
                     using (Stream st = request.GetRequestStream()) st.Write(payload, 0, payload.Length);
                     string text;

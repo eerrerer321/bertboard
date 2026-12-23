@@ -1,5 +1,6 @@
 # build output
 bin/
+local/
 obj/
 
 # local tooling

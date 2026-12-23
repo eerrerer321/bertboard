@@ -78,13 +78,13 @@ namespace Jevboard
             overlay.CreateControl(); IntPtr handle = overlay.Handle;   // BeginInvoke needs a live handle before the first show
             watch.Interval = 250; watch.Tick += delegate { if (current != null && !TargetUnchanged(current)) Cancel("target window or focus changed"); };
             enableItem = new MenuItem("啟用", delegate { Settings.Enabled = !Settings.Enabled; enableItem.Checked = Settings.Enabled; }) { Checked = Settings.Enabled };
-            tray.ContextMenu = new ContextMenu(new[] { enableItem, new MenuItem("設定…", delegate { OpenSettings(); }), new MenuItem("結束", delegate { ExitThread(); }) });
+            tray.ContextMenu = new ContextMenu(new[] { enableItem, new MenuItem("結束", delegate { ExitThread(); }) });
             tray.Icon = SystemIcons.Application; tray.Text = "Jevboard"; tray.Visible = true;
-            tray.DoubleClick += delegate { OpenSettings(); };
             // Leave the hook callback before touching UIA: cross-process reads inside a low-level hook stall.
             hotkey = new Hotkey { NotApplicable = NotApplicable, DoubleTap = delegate { overlay.BeginInvoke(new Action(Trigger)); }, OverlayShowing = delegate { return overlay.Visible; }, KeyWhileOverlay = KeyWhileOverlay };
             Candidates.Watch();
-            Log.Write("started enabled=" + Settings.Enabled + " hasKey=" + Settings.HasKey);
+            LocalServer.Start();
+            Log.Write("started enabled=" + Settings.Enabled);
         }
 
         void OpenSettings()
@@ -153,28 +153,35 @@ namespace Jevboard
                 // The mode was checked at the first tap; Shift between the two taps can still switch it.
                 if (!InChineseMode(focus)) { overlay.BeginInvoke(new Action(delegate { busy = false; if (gen == generation) Fail("輸入法在英數模式，請先切回中文再雙擊"); })); return; }
                 IntPtr popup = Candidates.OpenList(caretScreen, aborted);
-                List<Position> positions = popup == IntPtr.Zero ? null : Candidates.Harvest(popup, aborted);
-                overlay.BeginInvoke(new Action(delegate { busy = false; OnHarvested(gen, popup, positions); }));
+                string sentence = null, committed = null; bool exact = false;
+                List<Position> positions = popup == IntPtr.Zero ? null : Candidates.QuickHarvest(popup, focus, JevClient.Suspects, aborted, out sentence, out committed, out exact);
+                if (positions == null) { sentence = null; if (popup != IntPtr.Zero && !aborted()) positions = Candidates.Harvest(popup, aborted); }
+                overlay.BeginInvoke(new Action(delegate { busy = false; OnHarvested(gen, popup, positions, sentence, committed, exact); }));
             });
         }
 
-        void OnHarvested(int gen, IntPtr popup, List<Position> positions)
+        // `sentence` is set when only the suspicious positions were read (QuickHarvest).
+        void OnHarvested(int gen, IntPtr popup, List<Position> positions, string sentence, string committed, bool exact)
         {
             if (gen != generation || current == null) return;
             if (popup == IntPtr.Zero) { Log.Write("gen " + gen + " no candidate list after Down: no composition"); Fail("沒有偵測到注音組字；請先打字再雙擊 Caps Lock"); return; }
             if (positions == null) { Log.Write("gen " + gen + " harvest failed"); Fail("讀不到整句候選，請再試一次"); return; }
-            current.Popup = popup; current.PopupRect = positions[0].Rect;
+            current.Popup = popup;
             current.Positions = positions;
-            string committed;
-            string resolved = Candidates.ResolveCurrent(positions, Candidates.ReadBeforeCaret(current.Focus), out committed);
+            string resolved = sentence;
+            if (sentence == null)
+            {
+                resolved = Candidates.ResolveCurrent(positions, Candidates.ReadBeforeCaret(current.Focus), out committed);
+                exact = resolved != null;
+            }
             current.Current = resolved ?? Candidates.CurrentText(positions);
-            current.Exact = resolved != null;
+            current.Exact = exact;
             current.Context = Candidates.ContextFor(current.Context, resolved != null ? committed : null, positions, 40);
-            Log.Write("gen " + gen + " harvested chars=" + positions.Count + " current=" + (resolved != null ? "text pattern" : "first candidates") + " context=" + current.Context.Length);
+            Log.Write("gen " + gen + (sentence != null ? " quick" : "") + " harvested chars=" + current.Current.Length + " lists=" + positions.Count + " current=" + (resolved != null ? "text pattern" : "first candidates") + " context=" + current.Context.Length);
+            if (positions.Count == 0) { overlay.ShowSentence(current.Current, "BERT 沒有建議修改"); overlay.AutoHide(); return; }
+            current.PopupRect = positions[0].Rect;
             overlay.MoveTo(new Point(current.PopupRect.left, current.PopupRect.top));
-            overlay.ShowSentence(current.Current, "Jev 分析整句中…");
-            string key = Settings.LoadKey();
-            if (key == null) { overlay.SetStatus("未設定 Jev API key（托盤 → 設定）；按 Esc 關閉"); return; }
+            overlay.ShowSentence(current.Current, "BERT 分析整句中…");
             Snapshot s = current;
             Worker(delegate
             {
@@ -182,7 +189,7 @@ namespace Jevboard
                 List<Change> changes = Refine(s, delegate(string state, List<JevClient.Question> questions)
                 {
                     if (gen != generation) return null;
-                    Dictionary<string, JevClient.Answer> answers = JevClient.AskSync(key, state, questions, 8000, out error);
+                    Dictionary<string, JevClient.Answer> answers = JevClient.AskSync(null, state, questions, 8000, out error);
                     if (answers != null) Log.Write("gen " + gen + " jev answered questions=" + answers.Count + " |" + Describe(answers));
                     return answers;
                 }, MaxRounds);
@@ -208,8 +215,10 @@ namespace Jevboard
             if (changes == null) { Log.Write("gen " + gen + " jev failed: " + error); overlay.SetStatus("AI 暫不可用（" + error + "）；按 Esc 關閉"); return; }
             int on = IncludedCount(changes);
             Log.Write("gen " + gen + " proposal changes=" + on + " optional=" + (changes.Count - on));
-            if (changes.Count == 0) { overlay.ShowSentence(current.Current, "Jev 沒有建議修改"); overlay.AutoHide(); return; }
-            overlay.ShowProposal(on == 0 ? "Jev 沒有把握的替代字（預設不改）" : "Jev 建議修改 " + on + " 處" + (changes.Count > on ? "，另有 " + (changes.Count - on) + " 個可選" : ""), changes);
+            // Confident changes are applied without asking; anything less certain is left as typed.
+            if (on == 0) { overlay.ShowSentence(current.Current, "BERT 沒有建議修改"); overlay.AutoHide(); return; }
+            overlay.ShowProposal("BERT 修改 " + on + " 處", changes);
+            ApplyProposal();
         }
 
         internal const int MaxRounds = 3;
@@ -674,7 +683,7 @@ namespace Jevboard
             return new Native.RECT { left = tl.x, top = tl.y, right = br.x, bottom = br.y };
         }
 
-        protected override void ExitThreadCore() { hotkey.Dispose(); tray.Visible = false; base.ExitThreadCore(); }
+        protected override void ExitThreadCore() { LocalServer.Stop(); hotkey.Dispose(); tray.Visible = false; base.ExitThreadCore(); }
     }
 
     static class Program
