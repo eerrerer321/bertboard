@@ -22,6 +22,8 @@ MODEL_DIR, PORT = sys.argv[1], int(sys.argv[2])
 CONTEXT = re.compile("^這句話前面已輸入的文字：「(.*)」\n", re.S)   # written by BuildQuestions in src/Program.cs
 SUSPECT_GAIN = 0.4   # log-probability gain; deliberately below what the app needs to accept a change
 SURE_GAIN = 1.5   # enough to change the sentence without asking about every candidate
+SCAN_BUDGET = 1024   # token positions across all masked rows, always allow the initial scan
+FAST_GAIN = 3.0   # skip another full scan for one strong edit, still verify the IME page
 UNKNOWN = -30.0   # log-probability of a character the model does not know
 
 with open(os.path.join(MODEL_DIR, "vocab.txt"), encoding="utf-8") as f:
@@ -29,7 +31,10 @@ with open(os.path.join(MODEL_DIR, "vocab.txt"), encoding="utf-8") as f:
 options = ort.SessionOptions()
 options.intra_op_num_threads = 2   # more threads, or spinning ones, slow the IME down and are no faster here
 options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-session = ort.InferenceSession(os.path.join(MODEL_DIR, "model_int8.onnx"), options, providers=["CPUExecutionProvider"])
+masked_model = os.path.join(MODEL_DIR, "masked_int8.onnx")
+masked_only = os.path.isfile(masked_model)
+model = masked_model if masked_only else os.path.join(MODEL_DIR, "model_int8.onnx")
+session = ort.InferenceSession(model, options, providers=["CPUExecutionProvider"])
 
 
 def token(ch):
@@ -74,12 +79,27 @@ def run_masked(context, rows):
         line[shift + start:shift + end] = [token(c) for c in filled] + [vocab["[MASK]"]] * (end - start - len(filled))
         ids[r, :len(line)] = line
         mask[r, :len(line)] = 1
-    logits = session.run(None, {"input_ids": ids, "attention_mask": mask, "token_type_ids": np.zeros_like(ids)})[0]
-    result = []
-    for r, (_, start, end, _) in enumerate(rows):
-        part = logits[r, shift + start:shift + end]
-        result.append(part - np.logaddexp.reduce(part, axis=-1, keepdims=True))
-    return result
+    inputs = {"input_ids": ids, "attention_mask": mask, "token_type_ids": np.zeros_like(ids)}
+    positions = np.array([(r, shift + i) for r, (_, a, b, _) in enumerate(rows)
+                          for i in range(a, b)], dtype=np.int64)
+    if masked_only:
+        inputs["positions"] = positions
+    logits = session.run(None, inputs)[0]
+    if not masked_only:
+        logits = logits[positions[:, 0], positions[:, 1]]
+    # Stable log-softmax, vectorized over the selected rows only.
+    logits -= logits.max(axis=1, keepdims=True)
+    logits -= np.log(np.exp(logits).sum(axis=1, keepdims=True))
+    return np.split(logits, np.cumsum([b - a for _, a, b, _ in rows])[:-1])
+
+
+# Veto changes in this direction only. Keep an existing Taiwanese spelling
+# without forcing e.g. all names containing 周 to use 週.
+PROTECTED = {"你妳", "妳你", "他她", "她他", "闆板", "裡里", "週周"}
+
+
+def protected(original, replacement):
+    return any(a + b in PROTECTED for a, b in zip(original, replacement))
 
 
 def suspects(context, current):
@@ -87,11 +107,16 @@ def suspects(context, current):
         raise ValueError("no reading table")
     found = set()
     sure = None   # the sentence once only doubtful changes are left
-    for _ in range(5):   # fixing one place can reveal the next
+    remaining = SCAN_BUDGET
+    width = len(context) + len(current) + 2
+    for round_index in range(5):   # fixing one place can reveal the next
         spans = [(i, i + n) for n in (1, 2) for i in range(len(current) - n + 1)
                  if all(c in homophones for c in current[i:i + n])]
-        if not spans:
+        # Rescanning a long composition scales quadratically. Keep a complete
+        # first pass and let the candidate verifier handle unresolved places.
+        if not spans or (round_index and len(spans) * width > remaining):
             break
+        remaining -= len(spans) * width
         gains = []   # (gain, start, text)
         pairs = []   # (start, first character, its log-probability)
         for (start, end), logp in zip(spans, run_masked(context, [(current, a, b, "") for a, b in spans])):
@@ -106,6 +131,7 @@ def suspects(context, current):
             for first in dict.fromkeys(ranked[:2] + [current[start]]):
                 pairs.append((start, first, float(logp[0][vocab[first]])))
         if pairs:
+            remaining -= len(pairs) * width
             scored = {}
             for (start, first, score), logp in zip(pairs, run_masked(context, [(current, a, a + 2, c) for a, c, _ in pairs])):
                 ids = homophones[current[start + 1]]
@@ -118,7 +144,8 @@ def suspects(context, current):
                 keep = next(score for score, text in texts if text == current[start:start + 2])
                 score, text = max(texts)
                 gains.append((score - keep, start, text))
-        gains = [g for g in gains if g[0] > SUSPECT_GAIN]
+        gains = [(gain, i, text) for gain, i, text in gains
+                 if gain > SUSPECT_GAIN and not protected(current[i:i + len(text)], text)]
         if not gains:
             break
         for _, start, text in gains:
@@ -132,6 +159,8 @@ def suspects(context, current):
             if gain > SURE_GAIN and all(abs(start - s) > 3 for s in changed):
                 current = current[:start] + text + current[start + len(text):]
                 changed.append(start)
+        if round_index == 0 and len(found) == 1 and gains[0][0] > FAST_GAIN:
+            break
     return sorted(found), sure or current
 
 
@@ -168,6 +197,13 @@ def answer(state, questions):
         oids = list(plan)
         gain = np.array([0.0 if plan[o] is None else total(plan[o], criteria[o]) - total(plan[o], plan[o][0]) for o in oids])
         p = np.exp(gain - np.logaddexp.reduce(gain))
+        # The IME can offer a protected spelling even when a different
+        # homophone triggered this page. Count its mass as keeping the input.
+        keep = questions[qid]["keep"]
+        for i, oid in enumerate(oids):
+            if oid != keep and protected(criteria[keep], criteria[oid]):
+                p[oids.index(keep)] += p[i]
+                p[i] = 0
         best = int(p.argmax())
         answers[qid] = {"type": "choice", "choice": oids[best], "confidence": float(p[best]),
                         "probabilities": {o: float(min(1.0, x)) for o, x in zip(oids, p)}}
@@ -206,6 +242,10 @@ def exit_with_parent():
     os._exit(0)
 
 
-if "--with-parent" in sys.argv:
-    threading.Thread(target=exit_with_parent, daemon=True).start()
-ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+if __name__ == "__main__":
+    if "--with-parent" in sys.argv:
+        threading.Thread(target=exit_with_parent, daemon=True).start()
+    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+        if PORT == 0:  # Isolated test runs request a free loopback port.
+            print(server.server_port, flush=True)
+        server.serve_forever()

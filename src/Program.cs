@@ -590,7 +590,6 @@ namespace Jevboard
         }
 
         internal const int MaxRounds = 3;
-        internal const double BetterProbability = 0.82; // what SURE_GAIN in server\bert_server.py amounts to, at least
 
         // The changes that turn the sentence into s.Better, as far as the IME offers them. Neighbouring characters were
         // chosen to go together, so when the IME lacks one of them none is taken.
@@ -611,19 +610,13 @@ namespace Jevboard
                         && s.Better.Substring(p.Offset, text.Length) == text
                         && s.Current.Substring(p.Offset, text.Length) != text
                         && AllowedAlternative(text)
+                        && !IsGenderSwap(text, s.Current.Substring(p.Offset, text.Length))
                         && (best == null || text.Length > best.Length)
                     )
                         best = text;
                 if (best == null)
                     continue;
-                changes.Add(
-                    new Change
-                    {
-                        Offset = p.Offset,
-                        Text = best,
-                        Probability = BetterProbability,
-                    }
-                );
+                changes.Add(new Change { Offset = p.Offset, Text = best });
                 covered = p.Offset + best.Length;
             }
             for (int start = 0; start < s.Current.Length; start++)
@@ -658,7 +651,7 @@ namespace Jevboard
         // Rounds of questions: each round's accepted changes are applied to the sentence before asking again, so a
         // correction that only makes sense once a neighbouring character is fixed (蜚語 once 與 became 語) can surface
         // in the next round. Changes stay expressed against the original composition, which is what Apply works on.
-        // Returns null when the first request fails; a later failure keeps what was accepted so far.
+        // An unverified rewrite must never reach the automatic paste path.
         internal static List<Change> Refine(
             Snapshot s,
             Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask,
@@ -685,12 +678,32 @@ namespace Jevboard
                 string state;
                 List<JevClient.Question> questions = BuildQuestions(view, out state);
                 if (questions.Count == 0)
+                {
+                    if (round == 1 && seeded)
+                        return null;
                     break;
+                }
                 Dictionary<string, JevClient.Answer> answers = AskBothOrders(ask, state, questions);
-                if (answers == null)
-                    return round == 1 && !seeded ? null : Finish(accepted, optional);
+                if (
+                    answers == null
+                    || questions.Any(q => !answers.ContainsKey(q.Id) || !answers[q.Id].Ok)
+                )
+                    return null;
                 if (round == 1)
                 {
+                    // The rewritten sentence is the keep option in the first round.
+                    // Never invent a confidence for an unverified seed.
+                    foreach (Change seed in accepted)
+                    {
+                        var q = questions.Find(candidate => candidate.Offset == seed.Offset);
+                        double probability;
+                        if (
+                            q == null
+                            || !answers[q.Id].Probabilities.TryGetValue(q.KeepId, out probability)
+                        )
+                            return null;
+                        seed.Probability = probability;
+                    }
                     firstState = state;
                     firstQuestions = questions;
                     firstAnswers = answers;
@@ -718,6 +731,10 @@ namespace Jevboard
                     foreach (Change c in pair)
                         Merge(accepted, c, s.Current);
             }
+            // Compare with the actual composition too, in case several rounds
+            // reached a protected substitution through an intermediate candidate.
+            if (IsGenderSwap(ApplyChanges(s.Current, accepted), s.Current))
+                return new List<Change>();
             return Finish(accepted, optional);
         }
 
@@ -1205,10 +1222,17 @@ namespace Jevboard
         // (它/牠 → 他/她 is a real correction and stays allowed.)
         internal static bool IsGenderSwap(string text, string replaced)
         {
-            if (text.Length != 1 || replaced.Length != 1)
+            if (text.Length != replaced.Length)
                 return false;
-            string pair = text + replaced;
-            return pair == "你妳" || pair == "妳你" || pair == "他她" || pair == "她他";
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == replaced[i])
+                    continue;
+                string pair = text[i].ToString() + replaced[i];
+                if (pair == "你妳" || pair == "妳你" || pair == "他她" || pair == "她他")
+                    return true;
+            }
+            return false;
         }
 
         // A single character offered as an alternative must be frequent (Big5 common block), so obscure variants such

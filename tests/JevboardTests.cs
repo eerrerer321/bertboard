@@ -244,11 +244,42 @@ namespace Jevboard.Tests
                 },
                 3
             );
-            Eq(
-                "再試一次",
-                App.ApplyChanges(s.Current, none),
-                "better: taken even when the questions fail"
+            Check(none == null, "better: never auto-apply on failed verification");
+            Check(
+                App.Refine(
+                    s,
+                    delegate
+                    {
+                        return new Dictionary<string, JevClient.Answer>();
+                    },
+                    3
+                ) == null,
+                "better: missing verification answers fail closed"
             );
+            var verifiedSeed = App.Refine(
+                s,
+                delegate(string state, List<JevClient.Question> qs)
+                {
+                    var response = new Dictionary<string, JevClient.Answer>();
+                    foreach (var q in qs)
+                        response[q.Id] = Answer(q.KeepId, q.KeepId, 0.93, "c1", 0.07);
+                    return response;
+                },
+                3
+            );
+            Check(
+                verifiedSeed.Count == 2 && Math.Abs(verifiedSeed[0].Probability - 0.93) < 1e-9,
+                "better: confidence comes from actual verification"
+            );
+            Snapshot gender = new Snapshot { Current = "你好", Better = "妳好" };
+            gender.Positions.Add(
+                new Position
+                {
+                    Offset = 0,
+                    Items = new List<string> { "你", "妳", "妳好" },
+                }
+            );
+            Eq(0, App.FromBetter(gender).Count, "better: gender protection also covers a word");
             s.Positions[1].Items.Remove("試");
             Eq(
                 "0",
@@ -907,7 +938,7 @@ namespace Jevboard.Tests
                 App.IsGenderSwap("妳", "你")
                     && App.IsGenderSwap("他", "她")
                     && !App.IsGenderSwap("她", "它")
-                    && !App.IsGenderSwap("妳好", "你好"),
+                    && App.IsGenderSwap("妳好", "你好"),
                 "gender swap rule"
             );
 
@@ -1086,6 +1117,27 @@ namespace Jevboard.Tests
                 };
             List<Change> changes = App.Refine(s, ask, 3);
             Eq(3, round, "two productive rounds plus one that finds nothing");
+            int verified = 0;
+            Check(
+                App.Refine(
+                    s,
+                    delegate(string state, List<JevClient.Question> qs)
+                    {
+                        if (verified++ > 0)
+                            return null;
+                        var response = new Dictionary<string, JevClient.Answer>();
+                        foreach (var q in qs)
+                            response[q.Id] =
+                                Base(q.Id) == "p2"
+                                    ? Answer("c4", q.KeepId, 0.1, "c4", 0.9)
+                                    : Answer(q.KeepId, q.KeepId, 1.0);
+                        return response;
+                    },
+                    3
+                ) == null
+                    && verified == 2,
+                "incomplete second round cancels auto-apply"
+            );
             Eq(2, App.IncludedCount(changes), "two changes applied");
             Eq(2, changes.Count, "no optional rows from these answers");
             Eq("流言蜚語", App.ApplyChanges(s.Current, changes), "final sentence");
