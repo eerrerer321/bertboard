@@ -13,10 +13,11 @@ namespace Jevboard
 {
     static class Log
     {
-        internal const int KeepDays = 7;   // today included
+        internal const int KeepDays = 7; // today included
         static readonly string path = Path.Combine(Settings.Dir, "jevboard.log");
         static readonly object gate = new object();
         static DateTime prunedOn;
+
         public static void Write(string line)
         {
             // Never log the API key, candidate text, sentences or editor content.
@@ -24,8 +25,27 @@ namespace Jevboard
             lock (gate)
             {
                 // First write after starting, and after midnight when left running.
-                if (prunedOn != now.Date) { prunedOn = now.Date; try { Prune(path, now); } catch { } }
-                try { Directory.CreateDirectory(Settings.Dir); File.AppendAllText(path, now.ToString("yyyy-MM-dd HH:mm:ss.fff ", CultureInfo.InvariantCulture) + line + "\r\n", Encoding.UTF8); } catch { }
+                if (prunedOn != now.Date)
+                {
+                    prunedOn = now.Date;
+                    try
+                    {
+                        Prune(path, now);
+                    }
+                    catch { }
+                }
+                try
+                {
+                    Directory.CreateDirectory(Settings.Dir);
+                    File.AppendAllText(
+                        path,
+                        now.ToString("yyyy-MM-dd HH:mm:ss.fff ", CultureInfo.InvariantCulture)
+                            + line
+                            + "\r\n",
+                        Encoding.UTF8
+                    );
+                }
+                catch { }
             }
         }
 
@@ -33,32 +53,88 @@ namespace Jevboard
         // (written by versions that logged the time only).
         internal static void Prune(string file, DateTime now)
         {
-            if (!File.Exists(file)) return;
+            if (!File.Exists(file))
+                return;
             string[] lines = File.ReadAllLines(file, Encoding.UTF8);
-            DateTime oldest = now.Date.AddDays(1 - KeepDays), day;
+            DateTime oldest = now.Date.AddDays(1 - KeepDays),
+                day;
             int drop = 0;
             for (int i = 0; i < lines.Length; i++)
-                if (lines[i].Length >= 10 && DateTime.TryParseExact(lines[i].Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day) && day < oldest) drop = i + 1;
-            if (drop > 0) File.WriteAllLines(file, lines.Skip(drop).ToArray(), Encoding.UTF8);
+                if (
+                    lines[i].Length >= 10
+                    && DateTime.TryParseExact(
+                        lines[i].Substring(0, 10),
+                        "yyyy-MM-dd",
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.None,
+                        out day
+                    )
+                    && day < oldest
+                )
+                    drop = i + 1;
+            if (drop > 0)
+                File.WriteAllLines(file, lines.Skip(drop).ToArray(), Encoding.UTF8);
         }
     }
 
     // Key is DPAPI-encrypted for the current Windows user; enabled flag is a plain file.
     static class Settings
     {
-        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jevboard");
-        static readonly string keyFile = Path.Combine(Dir, "key.bin"), enabledFile = Path.Combine(Dir, "enabled");
-        public static bool Enabled { get { return File.Exists(enabledFile); } set { Directory.CreateDirectory(Dir); if (value) File.WriteAllText(enabledFile, "1"); else File.Delete(enabledFile); } }
-        public static bool HasKey { get { return File.Exists(keyFile); } }
+        public static readonly string Dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Jevboard"
+        );
+        static readonly string keyFile = Path.Combine(Dir, "key.bin"),
+            enabledFile = Path.Combine(Dir, "enabled");
+        public static bool Enabled
+        {
+            get { return File.Exists(enabledFile); }
+            set
+            {
+                Directory.CreateDirectory(Dir);
+                if (value)
+                    File.WriteAllText(enabledFile, "1");
+                else
+                    File.Delete(enabledFile);
+            }
+        }
+        public static bool HasKey
+        {
+            get { return File.Exists(keyFile); }
+        }
+
         public static string LoadKey()
         {
-            try { return HasKey ? Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(keyFile), null, DataProtectionScope.CurrentUser)) : null; }
-            catch (Exception ex) { Log.Write("key unreadable: " + ex.GetType().Name); return null; }
+            try
+            {
+                return HasKey
+                    ? Encoding.UTF8.GetString(
+                        ProtectedData.Unprotect(
+                            File.ReadAllBytes(keyFile),
+                            null,
+                            DataProtectionScope.CurrentUser
+                        )
+                    )
+                    : null;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("key unreadable: " + ex.GetType().Name);
+                return null;
+            }
         }
+
         public static void SaveKey(string key)
         {
             Directory.CreateDirectory(Dir);
-            File.WriteAllBytes(keyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(key.Trim()), null, DataProtectionScope.CurrentUser));
+            File.WriteAllBytes(
+                keyFile,
+                ProtectedData.Protect(
+                    Encoding.UTF8.GetBytes(key.Trim()),
+                    null,
+                    DataProtectionScope.CurrentUser
+                )
+            );
         }
     }
 
@@ -66,15 +142,48 @@ namespace Jevboard
     {
         public SettingsForm()
         {
-            Text = "Jevboard 設定"; Width = 420; Height = 190; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; StartPosition = FormStartPosition.CenterScreen;
+            Text = "Jevboard 設定";
+            Width = 420;
+            Height = 190;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft JhengHei UI", 10);
-            Label label = new Label { Left = 16, Top = 18, Width = 370, Text = Settings.HasKey ? "Jev API key（已儲存；輸入新值可覆蓋）" : "Jev API key（尚未設定）" };
-            TextBox key = new TextBox { Left = 16, Top = 44, Width = 370, UseSystemPasswordChar = true };
-            Button save = new Button { Left = 286, Top = 76, Width = 100, Text = "儲存" };
+            Label label = new Label
+            {
+                Left = 16,
+                Top = 18,
+                Width = 370,
+                Text = Settings.HasKey
+                    ? "Jev API key（已儲存；輸入新值可覆蓋）"
+                    : "Jev API key（尚未設定）",
+            };
+            TextBox key = new TextBox
+            {
+                Left = 16,
+                Top = 44,
+                Width = 370,
+                UseSystemPasswordChar = true,
+            };
+            Button save = new Button
+            {
+                Left = 286,
+                Top = 76,
+                Width = 100,
+                Text = "儲存",
+            };
             save.Click += delegate
             {
                 // A newly saved key means the user wants Jevboard on; pausing lives in the tray menu.
-                if (key.Text.Trim().Length > 0) { Settings.SaveKey(key.Text); Settings.Enabled = true; key.Text = ""; label.Text = "Jev API key（已儲存；輸入新值可覆蓋）"; Log.Write("key saved, enabled"); }
+                if (key.Text.Trim().Length > 0)
+                {
+                    Settings.SaveKey(key.Text);
+                    Settings.Enabled = true;
+                    key.Text = "";
+                    label.Text = "Jev API key（已儲存；輸入新值可覆蓋）";
+                    Log.Write("key saved, enabled");
+                }
                 Close();
             };
             Controls.AddRange(new Control[] { label, key, save });
@@ -85,7 +194,8 @@ namespace Jevboard
     {
         // A different candidate must reach ProposeThreshold and get at least ProposeMargin times the probability of keeping
         // the sentence; anything closer is noise (觀察到的誤判多在 0.4–0.55 對 0.4–0.5 之間，正確修正多在 0.6 以上).
-        internal const double ProposeThreshold = 0.5, ProposeMargin = 2.0;
+        internal const double ProposeThreshold = 0.5,
+            ProposeMargin = 2.0;
         NotifyIcon tray = new NotifyIcon();
         MenuItem enableItem;
         Hotkey hotkey;
@@ -93,19 +203,64 @@ namespace Jevboard
         System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
         Snapshot current;
         int generation;
-        bool busy;   // a worker thread is driving the IME (harvest or apply)
+        bool busy; // a worker thread is driving the IME (harvest or apply)
 
         public App()
         {
             overlay.ApplyClicked = ApplyProposal;
-            overlay.CancelClicked = delegate { Cancel("cancel clicked"); };
-            overlay.CreateControl(); IntPtr handle = overlay.Handle;   // BeginInvoke needs a live handle before the first show
-            watch.Interval = 250; watch.Tick += delegate { if (current != null && !TargetUnchanged(current)) Cancel("target window or focus changed"); };
-            enableItem = new MenuItem("啟用", delegate { Settings.Enabled = !Settings.Enabled; enableItem.Checked = Settings.Enabled; }) { Checked = Settings.Enabled };
-            tray.ContextMenu = new ContextMenu(new[] { enableItem, new MenuItem("結束", delegate { ExitThread(); }) });
-            tray.Icon = SystemIcons.Application; tray.Text = "Jevboard"; tray.Visible = true;
+            overlay.CancelClicked = delegate
+            {
+                Cancel("cancel clicked");
+            };
+            overlay.CreateControl();
+            IntPtr handle = overlay.Handle; // BeginInvoke needs a live handle before the first show
+            watch.Interval = 250;
+            watch.Tick += delegate
+            {
+                if (current != null && !TargetUnchanged(current))
+                    Cancel("target window or focus changed");
+            };
+            enableItem = new MenuItem(
+                "啟用",
+                delegate
+                {
+                    Settings.Enabled = !Settings.Enabled;
+                    enableItem.Checked = Settings.Enabled;
+                }
+            )
+            {
+                Checked = Settings.Enabled,
+            };
+            tray.ContextMenu = new ContextMenu(
+                new[]
+                {
+                    enableItem,
+                    new MenuItem(
+                        "結束",
+                        delegate
+                        {
+                            ExitThread();
+                        }
+                    ),
+                }
+            );
+            tray.Icon = SystemIcons.Application;
+            tray.Text = "Jevboard";
+            tray.Visible = true;
             // Leave the hook callback before touching UIA: cross-process reads inside a low-level hook stall.
-            hotkey = new Hotkey { NotApplicable = NotApplicable, DoubleTap = delegate { overlay.BeginInvoke(new Action(Trigger)); }, OverlayShowing = delegate { return overlay.Visible; }, KeyWhileOverlay = KeyWhileOverlay };
+            hotkey = new Hotkey
+            {
+                NotApplicable = NotApplicable,
+                DoubleTap = delegate
+                {
+                    overlay.BeginInvoke(new Action(Trigger));
+                },
+                OverlayShowing = delegate
+                {
+                    return overlay.Visible;
+                },
+                KeyWhileOverlay = KeyWhileOverlay,
+            };
             Candidates.Watch();
             LocalServer.Start();
             Log.Write("started enabled=" + Settings.Enabled);
@@ -113,8 +268,10 @@ namespace Jevboard
 
         void OpenSettings()
         {
-            if (overlay.Visible) return;           // never interfere with an in-progress selection
-            using (SettingsForm f = new SettingsForm()) f.ShowDialog();
+            if (overlay.Visible)
+                return; // never interfere with an in-progress selection
+            using (SettingsForm f = new SettingsForm())
+                f.ShowDialog();
             enableItem.Checked = Settings.Enabled;
         }
 
@@ -123,34 +280,50 @@ namespace Jevboard
         // through undelayed, at the cost of not triggering on a composition that ends in English.
         string NotApplicable()
         {
-            if (!Settings.Enabled) return "disabled";
+            if (!Settings.Enabled)
+                return "disabled";
             IntPtr fg = Native.GetForegroundWindow();
-            uint pid; uint thread = Native.GetWindowThreadProcessId(fg, out pid);
-            if (fg == IntPtr.Zero) return "no foreground window";
-            if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return "Jevboard itself is foreground";
-            Native.RECT caret; IntPtr caretWindow;
+            uint pid;
+            uint thread = Native.GetWindowThreadProcessId(fg, out pid);
+            if (fg == IntPtr.Zero)
+                return "no foreground window";
+            if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id)
+                return "Jevboard itself is foreground";
+            Native.RECT caret;
+            IntPtr caretWindow;
             IntPtr focus = Native.FocusOf(fg, out caret, out caretWindow);
-            if (focus == IntPtr.Zero) return "no focused window in " + Native.ClassName(fg);
+            if (focus == IntPtr.Zero)
+                return "no focused window in " + Native.ClassName(fg);
             string cls = Native.ClassName(focus);
             long layout = Native.GetKeyboardLayout(thread).ToInt64() & 0xFFFF;
-            if (layout != 0x0404) return "keyboard layout 0x" + layout.ToString("X4") + " in " + cls;
+            if (layout != 0x0404)
+                return "keyboard layout 0x" + layout.ToString("X4") + " in " + cls;
             IntPtr ime = Native.ImmGetDefaultIMEWnd(focus);
-            if (ime == IntPtr.Zero) return "no IME window for " + cls;
-            if (Native.Send(ime, Native.WM_IME_CONTROL, Native.IMC_GETOPENSTATUS, 0) == 0) return "IME closed in " + cls;
-            if (!InChineseMode(focus)) return "IME in English mode in " + cls;
+            if (ime == IntPtr.Zero)
+                return "no IME window for " + cls;
+            if (Native.Send(ime, Native.WM_IME_CONTROL, Native.IMC_GETOPENSTATUS, 0) == 0)
+                return "IME closed in " + cls;
+            if (!InChineseMode(focus))
+                return "IME in English mode in " + cls;
             return null;
         }
 
         static bool InChineseMode(IntPtr focus)
         {
             IntPtr ime = Native.ImmGetDefaultIMEWnd(focus);
-            return ime != IntPtr.Zero && (Native.Send(ime, Native.WM_IME_CONTROL, Native.IMC_GETCONVERSIONMODE, 0) & Native.IME_CMODE_NATIVE) != 0;
+            return ime != IntPtr.Zero
+                && (
+                    Native.Send(ime, Native.WM_IME_CONTROL, Native.IMC_GETCONVERSIONMODE, 0)
+                    & Native.IME_CMODE_NATIVE
+                ) != 0;
         }
 
         static bool TargetUnchanged(Snapshot s)
         {
-            if (Native.GetForegroundWindow() != s.Foreground) return false;
-            Native.RECT caret; IntPtr caretWindow;
+            if (Native.GetForegroundWindow() != s.Foreground)
+                return false;
+            Native.RECT caret;
+            IntPtr caretWindow;
             return Native.FocusOf(s.Foreground, out caret, out caretWindow) == s.Focus;
         }
 
@@ -158,69 +331,216 @@ namespace Jevboard
         // composition position by position on a worker thread, ask Jev once, and show the proposal.
         void Trigger()
         {
-            if (busy) { Log.Write("trigger ignored: busy"); return; }
+            if (busy)
+            {
+                Log.Write("trigger ignored: busy");
+                return;
+            }
             Cancel(null);
             int gen = ++generation;
             IntPtr fg = Native.GetForegroundWindow();
-            Native.RECT caret; IntPtr caretWindow;
+            Native.RECT caret;
+            IntPtr caretWindow;
             IntPtr focus = Native.FocusOf(fg, out caret, out caretWindow);
             Native.RECT caretScreen = ToScreen(caretWindow, caret);
-            Point anchor = caretWindow != IntPtr.Zero ? new Point(caretScreen.left, caretScreen.bottom + 4) : Cursor.Position;
-            Snapshot s = new Snapshot { Generation = gen, Foreground = fg, Focus = focus };
+            Point anchor =
+                caretWindow != IntPtr.Zero
+                    ? new Point(caretScreen.left, caretScreen.bottom + 4)
+                    : Cursor.Position;
+            Snapshot s = new Snapshot
+            {
+                Generation = gen,
+                Foreground = fg,
+                Focus = focus,
+            };
             s.Context = Candidates.ReadContext(focus, 40);
-            current = s; watch.Start(); busy = true;
+            current = s;
+            watch.Start();
+            busy = true;
             overlay.ShowStatus("讀取整句候選中…（請勿操作鍵盤）", anchor);
             Log.Write("gen " + gen + " harvest start");
-            Worker(delegate
-            {
-                Func<bool> aborted = delegate { return gen != generation; };
-                // The mode was checked at the first tap; Shift between the two taps can still switch it.
-                if (!InChineseMode(focus)) { overlay.BeginInvoke(new Action(delegate { busy = false; if (gen == generation) Fail("輸入法在英數模式，請先切回中文再雙擊"); })); return; }
-                IntPtr popup = Candidates.OpenList(caretScreen, aborted);
-                string sentence = null, committed = null, better = null; bool exact = false;
-                List<Position> positions = popup == IntPtr.Zero ? null : Candidates.QuickHarvest(popup, focus, JevClient.Suspects, aborted, out sentence, out committed, out exact, out better);
-                if (positions == null) { sentence = null; if (popup != IntPtr.Zero && !aborted()) positions = Candidates.Harvest(popup, aborted); }
-                overlay.BeginInvoke(new Action(delegate { busy = false; OnHarvested(gen, popup, positions, sentence, committed, exact, better); }));
-            });
+            Worker(
+                delegate
+                {
+                    Func<bool> aborted = delegate
+                    {
+                        return gen != generation;
+                    };
+                    // The mode was checked at the first tap; Shift between the two taps can still switch it.
+                    if (!InChineseMode(focus))
+                    {
+                        overlay.BeginInvoke(
+                            new Action(
+                                delegate
+                                {
+                                    busy = false;
+                                    if (gen == generation)
+                                        Fail("輸入法在英數模式，請先切回中文再雙擊");
+                                }
+                            )
+                        );
+                        return;
+                    }
+                    IntPtr popup = Candidates.OpenList(caretScreen, aborted);
+                    string sentence = null,
+                        committed = null,
+                        better = null;
+                    bool exact = false;
+                    List<Position> positions =
+                        popup == IntPtr.Zero
+                            ? null
+                            : Candidates.QuickHarvest(
+                                popup,
+                                focus,
+                                JevClient.Suspects,
+                                aborted,
+                                out sentence,
+                                out committed,
+                                out exact,
+                                out better
+                            );
+                    if (positions == null)
+                    {
+                        sentence = null;
+                        if (popup != IntPtr.Zero && !aborted())
+                            positions = Candidates.Harvest(popup, aborted);
+                    }
+                    overlay.BeginInvoke(
+                        new Action(
+                            delegate
+                            {
+                                busy = false;
+                                OnHarvested(
+                                    gen,
+                                    popup,
+                                    positions,
+                                    sentence,
+                                    committed,
+                                    exact,
+                                    better
+                                );
+                            }
+                        )
+                    );
+                }
+            );
         }
 
         // `sentence` is set when only the suspicious positions were read (QuickHarvest).
-        void OnHarvested(int gen, IntPtr popup, List<Position> positions, string sentence, string committed, bool exact, string better)
+        void OnHarvested(
+            int gen,
+            IntPtr popup,
+            List<Position> positions,
+            string sentence,
+            string committed,
+            bool exact,
+            string better
+        )
         {
-            if (gen != generation || current == null) return;
-            if (popup == IntPtr.Zero) { Log.Write("gen " + gen + " no candidate list after Down: no composition"); Fail("沒有偵測到注音組字；請先打字再雙擊 Caps Lock"); return; }
-            if (positions == null) { Log.Write("gen " + gen + " harvest failed"); Fail("讀不到整句候選，請再試一次"); return; }
+            if (gen != generation || current == null)
+                return;
+            if (popup == IntPtr.Zero)
+            {
+                Log.Write("gen " + gen + " no candidate list after Down: no composition");
+                Fail("沒有偵測到注音組字；請先打字再雙擊 Caps Lock");
+                return;
+            }
+            if (positions == null)
+            {
+                Log.Write("gen " + gen + " harvest failed");
+                Fail("讀不到整句候選，請再試一次");
+                return;
+            }
             current.Popup = popup;
             current.Positions = positions;
             string resolved = sentence;
             if (sentence == null)
             {
-                resolved = Candidates.ResolveCurrent(positions, Candidates.ReadBeforeCaret(current.Focus), out committed);
+                resolved = Candidates.ResolveCurrent(
+                    positions,
+                    Candidates.ReadBeforeCaret(current.Focus),
+                    out committed
+                );
                 exact = resolved != null;
             }
             current.Current = resolved ?? Candidates.CurrentText(positions);
             current.Exact = exact;
             current.Better = sentence != null ? better : null;
-            current.Context = Candidates.ContextFor(current.Context, resolved != null ? committed : null, positions, 40);
-            Log.Write("gen " + gen + (sentence != null ? " quick" : "") + " harvested chars=" + current.Current.Length + " lists=" + positions.Count + " current=" + (resolved != null ? "text pattern" : "first candidates") + " context=" + current.Context.Length);
-            if (positions.Count == 0) { overlay.ShowSentence(current.Current, "BERT 沒有建議修改"); overlay.AutoHide(); return; }
+            current.Context = Candidates.ContextFor(
+                current.Context,
+                resolved != null ? committed : null,
+                positions,
+                40
+            );
+            Log.Write(
+                "gen "
+                    + gen
+                    + (sentence != null ? " quick" : "")
+                    + " harvested chars="
+                    + current.Current.Length
+                    + " lists="
+                    + positions.Count
+                    + " current="
+                    + (resolved != null ? "text pattern" : "first candidates")
+                    + " context="
+                    + current.Context.Length
+            );
+            if (positions.Count == 0)
+            {
+                overlay.ShowSentence(current.Current, "BERT 沒有建議修改");
+                overlay.AutoHide();
+                return;
+            }
             current.PopupRect = positions[0].Rect;
             overlay.MoveTo(new Point(current.PopupRect.left, current.PopupRect.top));
             overlay.ShowSentence(current.Current, "BERT 分析整句中…");
             Snapshot s = current;
-            Worker(delegate
-            {
-                string error = null;
-                if (s.Better == null) { string rewrite; JevClient.Suspects(s.Context, s.Current, out rewrite); s.Better = rewrite; }
-                List<Change> changes = Refine(s, delegate(string state, List<JevClient.Question> questions)
+            Worker(
+                delegate
                 {
-                    if (gen != generation) return null;
-                    Dictionary<string, JevClient.Answer> answers = JevClient.AskSync(null, state, questions, 8000, out error);
-                    if (answers != null) Log.Write("gen " + gen + " jev answered questions=" + answers.Count + " |" + Describe(answers));
-                    return answers;
-                }, MaxRounds);
-                overlay.BeginInvoke(new Action(delegate { OnProposal(gen, changes, error); }));
-            });
+                    string error = null;
+                    if (s.Better == null)
+                    {
+                        string rewrite;
+                        JevClient.Suspects(s.Context, s.Current, out rewrite);
+                        s.Better = rewrite;
+                    }
+                    List<Change> changes = Refine(
+                        s,
+                        delegate(string state, List<JevClient.Question> questions)
+                        {
+                            if (gen != generation)
+                                return null;
+                            Dictionary<string, JevClient.Answer> answers = JevClient.AskSync(
+                                null,
+                                state,
+                                questions,
+                                8000,
+                                out error
+                            );
+                            if (answers != null)
+                                Log.Write(
+                                    "gen "
+                                        + gen
+                                        + " jev answered questions="
+                                        + answers.Count
+                                        + " |"
+                                        + Describe(answers)
+                                );
+                            return answers;
+                        },
+                        MaxRounds
+                    );
+                    overlay.BeginInvoke(
+                        new Action(
+                            delegate
+                            {
+                                OnProposal(gen, changes, error);
+                            }
+                        )
+                    );
+                }
+            );
         }
 
         // Candidate ids and probabilities only, never text.
@@ -229,52 +549,106 @@ namespace Jevboard
             StringBuilder detail = new StringBuilder();
             foreach (KeyValuePair<string, JevClient.Answer> kv in answers)
             {
-                double p; kv.Value.Probabilities.TryGetValue(kv.Value.Choice ?? "", out p);
-                detail.Append(" " + kv.Key + ":" + (kv.Value.Ok ? kv.Value.Choice + "=" + p.ToString("0.00") : "invalid"));
+                double p;
+                kv.Value.Probabilities.TryGetValue(kv.Value.Choice ?? "", out p);
+                detail.Append(
+                    " "
+                        + kv.Key
+                        + ":"
+                        + (kv.Value.Ok ? kv.Value.Choice + "=" + p.ToString("0.00") : "invalid")
+                );
             }
             return detail.ToString();
         }
 
         void OnProposal(int gen, List<Change> changes, string error)
         {
-            if (gen != generation || current == null || !overlay.Visible) { Log.Write("gen " + gen + " late/stale response dropped"); return; }
-            if (changes == null) { Log.Write("gen " + gen + " jev failed: " + error); overlay.SetStatus("AI 暫不可用（" + error + "）；按 Esc 關閉"); return; }
+            if (gen != generation || current == null || !overlay.Visible)
+            {
+                Log.Write("gen " + gen + " late/stale response dropped");
+                return;
+            }
+            if (changes == null)
+            {
+                Log.Write("gen " + gen + " jev failed: " + error);
+                overlay.SetStatus("AI 暫不可用（" + error + "）；按 Esc 關閉");
+                return;
+            }
             int on = IncludedCount(changes);
-            Log.Write("gen " + gen + " proposal changes=" + on + " optional=" + (changes.Count - on));
+            Log.Write(
+                "gen " + gen + " proposal changes=" + on + " optional=" + (changes.Count - on)
+            );
             // Confident changes are applied without asking; anything less certain is left as typed.
-            if (on == 0) { overlay.ShowSentence(current.Current, "BERT 沒有建議修改"); overlay.AutoHide(); return; }
+            if (on == 0)
+            {
+                overlay.ShowSentence(current.Current, "BERT 沒有建議修改");
+                overlay.AutoHide();
+                return;
+            }
             overlay.ShowProposal("BERT 修改 " + on + " 處", changes);
             ApplyProposal();
         }
 
         internal const int MaxRounds = 3;
-        internal const double BetterProbability = 0.82;   // what SURE_GAIN in server\bert_server.py amounts to, at least
+        internal const double BetterProbability = 0.82; // what SURE_GAIN in server\bert_server.py amounts to, at least
 
         // The changes that turn the sentence into s.Better, as far as the IME offers them. Neighbouring characters were
         // chosen to go together, so when the IME lacks one of them none is taken.
         internal static List<Change> FromBetter(Snapshot s)
         {
             List<Change> changes = new List<Change>();
-            if (s.Better == null || s.Better.Length != s.Current.Length) return changes;
+            if (s.Better == null || s.Better.Length != s.Current.Length)
+                return changes;
             int covered = 0;
             foreach (Position p in s.Positions)
             {
-                if (p.Offset < covered) continue;
+                if (p.Offset < covered)
+                    continue;
                 string best = null;
                 foreach (string text in p.Items)
-                    if (p.Offset + text.Length <= s.Current.Length && s.Better.Substring(p.Offset, text.Length) == text && s.Current.Substring(p.Offset, text.Length) != text
-                        && AllowedAlternative(text) && (best == null || text.Length > best.Length)) best = text;
-                if (best == null) continue;
-                changes.Add(new Change { Offset = p.Offset, Text = best, Probability = BetterProbability });
+                    if (
+                        p.Offset + text.Length <= s.Current.Length
+                        && s.Better.Substring(p.Offset, text.Length) == text
+                        && s.Current.Substring(p.Offset, text.Length) != text
+                        && AllowedAlternative(text)
+                        && (best == null || text.Length > best.Length)
+                    )
+                        best = text;
+                if (best == null)
+                    continue;
+                changes.Add(
+                    new Change
+                    {
+                        Offset = p.Offset,
+                        Text = best,
+                        Probability = BetterProbability,
+                    }
+                );
                 covered = p.Offset + best.Length;
             }
             for (int start = 0; start < s.Current.Length; start++)
             {
-                if (s.Current[start] == s.Better[start]) continue;
-                int end = start; bool complete = true;
+                if (s.Current[start] == s.Better[start])
+                    continue;
+                int end = start;
+                bool complete = true;
                 for (; end < s.Current.Length && s.Current[end] != s.Better[end]; end++)
-                    if (!changes.Exists(delegate(Change c) { return c.Offset <= end && end < c.End; })) complete = false;
-                if (!complete) changes.RemoveAll(delegate(Change c) { return c.Offset < end && start < c.End; });
+                    if (
+                        !changes.Exists(
+                            delegate(Change c)
+                            {
+                                return c.Offset <= end && end < c.End;
+                            }
+                        )
+                    )
+                        complete = false;
+                if (!complete)
+                    changes.RemoveAll(
+                        delegate(Change c)
+                        {
+                            return c.Offset < end && start < c.End;
+                        }
+                    );
                 start = end;
             }
             return changes;
@@ -285,36 +659,64 @@ namespace Jevboard
         // correction that only makes sense once a neighbouring character is fixed (蜚語 once 與 became 語) can surface
         // in the next round. Changes stay expressed against the original composition, which is what Apply works on.
         // Returns null when the first request fails; a later failure keeps what was accepted so far.
-        internal static List<Change> Refine(Snapshot s, Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask, int maxRounds)
+        internal static List<Change> Refine(
+            Snapshot s,
+            Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask,
+            int maxRounds
+        )
         {
-            List<Change> accepted = new List<Change>(), optional = new List<Change>();
-            foreach (Change c in FromBetter(s)) Merge(accepted, c, s.Current);
+            List<Change> accepted = new List<Change>(),
+                optional = new List<Change>();
+            foreach (Change c in FromBetter(s))
+                Merge(accepted, c, s.Current);
             bool seeded = accepted.Count > 0;
             string baseText = ApplyChanges(s.Current, accepted);
-            string firstState = null; List<JevClient.Question> firstQuestions = null; Dictionary<string, JevClient.Answer> firstAnswers = null;
+            string firstState = null;
+            List<JevClient.Question> firstQuestions = null;
+            Dictionary<string, JevClient.Answer> firstAnswers = null;
             for (int round = 1; round <= maxRounds; round++)
             {
-                Snapshot view = new Snapshot { Current = baseText, Context = s.Context, Positions = s.Positions };
+                Snapshot view = new Snapshot
+                {
+                    Current = baseText,
+                    Context = s.Context,
+                    Positions = s.Positions,
+                };
                 string state;
                 List<JevClient.Question> questions = BuildQuestions(view, out state);
-                if (questions.Count == 0) break;
+                if (questions.Count == 0)
+                    break;
                 Dictionary<string, JevClient.Answer> answers = AskBothOrders(ask, state, questions);
-                if (answers == null) return round == 1 && !seeded ? null : Finish(accepted, optional);
-                if (round == 1) { firstState = state; firstQuestions = questions; firstAnswers = answers; }
+                if (answers == null)
+                    return round == 1 && !seeded ? null : Finish(accepted, optional);
+                if (round == 1)
+                {
+                    firstState = state;
+                    firstQuestions = questions;
+                    firstAnswers = answers;
+                }
                 List<Change> changes = Propose(view, questions, answers);
                 int included = 0;
                 foreach (Change c in changes)
                 {
-                    if (c.Included) { included++; Merge(accepted, c, s.Current); }
-                    else Remember(optional, c, s.Current);
+                    if (c.Included)
+                    {
+                        included++;
+                        Merge(accepted, c, s.Current);
+                    }
+                    else
+                        Remember(optional, c, s.Current);
                 }
-                if (included == 0) break;
+                if (included == 0)
+                    break;
                 baseText = ApplyChanges(s.Current, accepted);
             }
             if (accepted.Count == 0 && !seeded && firstAnswers != null)
             {
                 List<Change> pair = PairStage(s, firstState, firstQuestions, firstAnswers, ask);
-                if (pair != null) foreach (Change c in pair) Merge(accepted, c, s.Current);
+                if (pair != null)
+                    foreach (Change c in pair)
+                        Merge(accepted, c, s.Current);
             }
             return Finish(accepted, optional);
         }
@@ -323,22 +725,37 @@ namespace Jevboard
         // second slot took 0.9 whether it held 戴 or 帶, while clear cases (魷魚) are order-independent. Every question is
         // therefore sent twice in one request, in the original and the reversed order, and the two distributions are
         // averaged before anything is decided.
-        internal static Dictionary<string, JevClient.Answer> AskBothOrders(Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask, string state, List<JevClient.Question> questions)
+        internal static Dictionary<string, JevClient.Answer> AskBothOrders(
+            Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask,
+            string state,
+            List<JevClient.Question> questions
+        )
         {
             List<JevClient.Question> both = new List<JevClient.Question>(questions);
             foreach (JevClient.Question q in questions)
             {
-                JevClient.Question mirror = new JevClient.Question { Id = q.Id + "m", Offset = q.Offset, KeepId = q.KeepId, Instructions = q.Instructions };
-                for (int i = q.Options.Count - 1; i >= 0; i--) mirror.Options.Add(q.Options[i]);
+                JevClient.Question mirror = new JevClient.Question
+                {
+                    Id = q.Id + "m",
+                    Offset = q.Offset,
+                    KeepId = q.KeepId,
+                    Instructions = q.Instructions,
+                };
+                for (int i = q.Options.Count - 1; i >= 0; i--)
+                    mirror.Options.Add(q.Options[i]);
                 both.Add(mirror);
             }
             Dictionary<string, JevClient.Answer> raw = ask(state, both);
-            if (raw == null) return null;
-            Dictionary<string, JevClient.Answer> merged = new Dictionary<string, JevClient.Answer>();
+            if (raw == null)
+                return null;
+            Dictionary<string, JevClient.Answer> merged =
+                new Dictionary<string, JevClient.Answer>();
             foreach (JevClient.Question q in questions)
             {
-                JevClient.Answer a, b;
-                raw.TryGetValue(q.Id, out a); raw.TryGetValue(q.Id + "m", out b);
+                JevClient.Answer a,
+                    b;
+                raw.TryGetValue(q.Id, out a);
+                raw.TryGetValue(q.Id + "m", out b);
                 merged[q.Id] = Average(a, b);
             }
             return merged;
@@ -346,73 +763,163 @@ namespace Jevboard
 
         internal static JevClient.Answer Average(JevClient.Answer a, JevClient.Answer b)
         {
-            bool okA = a != null && a.Ok, okB = b != null && b.Ok;
-            if (!okA && !okB) return new JevClient.Answer();
-            if (!okA) return b;
-            if (!okB) return a;
-            JevClient.Answer r = new JevClient.Answer { Ok = true, Confidence = (a.Confidence + b.Confidence) / 2 };
+            bool okA = a != null && a.Ok,
+                okB = b != null && b.Ok;
+            if (!okA && !okB)
+                return new JevClient.Answer();
+            if (!okA)
+                return b;
+            if (!okB)
+                return a;
+            JevClient.Answer r = new JevClient.Answer
+            {
+                Ok = true,
+                Confidence = (a.Confidence + b.Confidence) / 2,
+            };
             HashSet<string> ids = new HashSet<string>(a.Probabilities.Keys);
             ids.UnionWith(b.Probabilities.Keys);
-            string best = null; double bestP = -1;
+            string best = null;
+            double bestP = -1;
             foreach (string id in ids)
             {
-                double pa, pb; a.Probabilities.TryGetValue(id, out pa); b.Probabilities.TryGetValue(id, out pb);
+                double pa,
+                    pb;
+                a.Probabilities.TryGetValue(id, out pa);
+                b.Probabilities.TryGetValue(id, out pb);
                 double p = (pa + pb) / 2;
                 r.Probabilities[id] = p;
-                if (p > bestP) { bestP = p; best = id; }
+                if (p > bestP)
+                {
+                    bestP = p;
+                    best = id;
+                }
             }
             r.Choice = best;
             return r;
         }
 
-        internal const double PairFloor = 0.15;   // an alternative this likely on its own is worth trying together with its neighbour
+        internal const double PairFloor = 0.15; // an alternative this likely on its own is worth trying together with its neighbour
 
         // Two wrong characters side by side (在是一次 for 再試一次) defeat per-position questions: neither 再是一次 nor
         // 在試一次 reads well alone. When nothing was accepted, one more question compares the sentence as it stands
         // with every position's best alternative applied alone and with each adjacent pair applied together.
-        internal static List<Change> PairStage(Snapshot s, string state, List<JevClient.Question> questions, Dictionary<string, JevClient.Answer> answers, Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask)
+        internal static List<Change> PairStage(
+            Snapshot s,
+            string state,
+            List<JevClient.Question> questions,
+            Dictionary<string, JevClient.Answer> answers,
+            Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask
+        )
         {
             List<Change> best = new List<Change>();
             foreach (JevClient.Question q in questions)
             {
                 JevClient.Answer a;
-                if (!answers.TryGetValue(q.Id, out a) || !a.Ok) continue;
-                if (InsideImeWord(s, q.Offset)) continue;   // a name or idiom the IME knows (羅密歐) is not second-guessed here
+                if (!answers.TryGetValue(q.Id, out a) || !a.Ok)
+                    continue;
+                if (InsideImeWord(s, q.Offset))
+                    continue; // a name or idiom the IME knows (羅密歐) is not second-guessed here
                 Position p = null;
-                foreach (Position candidate in s.Positions) if (candidate.Offset == q.Offset) { p = candidate; break; }
-                if (p == null) continue;
-                string bestId = null; double bestProb = 0;
+                foreach (Position candidate in s.Positions)
+                    if (candidate.Offset == q.Offset)
+                    {
+                        p = candidate;
+                        break;
+                    }
+                if (p == null)
+                    continue;
+                string bestId = null;
+                double bestProb = 0;
                 foreach (KeyValuePair<string, double> kv in a.Probabilities)
-                    if (kv.Key != q.KeepId && kv.Key.StartsWith("c") && kv.Value > bestProb) { bestId = kv.Key; bestProb = kv.Value; }
-                if (bestId == null || bestProb < PairFloor) continue;
+                    if (kv.Key != q.KeepId && kv.Key.StartsWith("c") && kv.Value > bestProb)
+                    {
+                        bestId = kv.Key;
+                        bestProb = kv.Value;
+                    }
+                if (bestId == null || bestProb < PairFloor)
+                    continue;
                 int idx = int.Parse(bestId.Substring(1)) - 1;
-                if (idx < 0 || idx >= p.Items.Count) continue;
+                if (idx < 0 || idx >= p.Items.Count)
+                    continue;
                 string text = p.Items[idx];
-                if (q.Offset + text.Length > s.Current.Length) continue;
+                if (q.Offset + text.Length > s.Current.Length)
+                    continue;
                 string replaced = s.Current.Substring(q.Offset, text.Length);
-                if (text == replaced || IsGenderSwap(text, replaced)) continue;
-                best.Add(new Change { Offset = q.Offset, Text = text, Replaced = replaced, Probability = bestProb });
+                if (text == replaced || IsGenderSwap(text, replaced))
+                    continue;
+                best.Add(
+                    new Change
+                    {
+                        Offset = q.Offset,
+                        Text = text,
+                        Replaced = replaced,
+                        Probability = bestProb,
+                    }
+                );
             }
-            if (best.Count < 2) return null;
-            JevClient.Question pairQuestion = new JevClient.Question { Id = "pair", Offset = -1, KeepId = "keep", Instructions = "以下各句是同一句話的幾種寫法，有些同時換了相鄰的兩個字（讀音都相同）。哪一句語意正確、通順，最可能是使用者想打的？" };
+            if (best.Count < 2)
+                return null;
+            JevClient.Question pairQuestion = new JevClient.Question
+            {
+                Id = "pair",
+                Offset = -1,
+                KeepId = "keep",
+                Instructions =
+                    "以下各句是同一句話的幾種寫法，有些同時換了相鄰的兩個字（讀音都相同）。哪一句語意正確、通順，最可能是使用者想打的？",
+            };
             Dictionary<string, List<Change>> options = new Dictionary<string, List<Change>>();
             HashSet<string> sentences = new HashSet<string>();
             sentences.Add(s.Current);
             pairQuestion.Options.Add(new KeyValuePair<string, string>("keep", s.Current));
             for (int i = 0; i < best.Count; i++)
             {
-                AddVariant(s, pairQuestion, options, sentences, "s" + i, new List<Change> { best[i] });
-                if (i + 1 < best.Count && best[i].End == best[i + 1].Offset) AddVariant(s, pairQuestion, options, sentences, "d" + i, new List<Change> { best[i], best[i + 1] });
+                AddVariant(
+                    s,
+                    pairQuestion,
+                    options,
+                    sentences,
+                    "s" + i,
+                    new List<Change> { best[i] }
+                );
+                if (i + 1 < best.Count && best[i].End == best[i + 1].Offset)
+                    AddVariant(
+                        s,
+                        pairQuestion,
+                        options,
+                        sentences,
+                        "d" + i,
+                        new List<Change> { best[i], best[i + 1] }
+                    );
             }
-            if (options.Count == 0) return null;
-            Dictionary<string, JevClient.Answer> reply = AskBothOrders(ask, state, new List<JevClient.Question> { pairQuestion });
+            if (options.Count == 0)
+                return null;
+            Dictionary<string, JevClient.Answer> reply = AskBothOrders(
+                ask,
+                state,
+                new List<JevClient.Question> { pairQuestion }
+            );
             JevClient.Answer answer;
-            if (reply == null || !reply.TryGetValue("pair", out answer) || !answer.Ok || answer.Choice == "keep") return null;
-            double prob, keep; answer.Probabilities.TryGetValue(answer.Choice, out prob); answer.Probabilities.TryGetValue("keep", out keep);
-            if (prob < ProposeThreshold || prob < ProposeMargin * keep) return null;
+            if (
+                reply == null
+                || !reply.TryGetValue("pair", out answer)
+                || !answer.Ok
+                || answer.Choice == "keep"
+            )
+                return null;
+            double prob,
+                keep;
+            answer.Probabilities.TryGetValue(answer.Choice, out prob);
+            answer.Probabilities.TryGetValue("keep", out keep);
+            if (prob < ProposeThreshold || prob < ProposeMargin * keep)
+                return null;
             List<Change> chosen;
-            if (!options.TryGetValue(answer.Choice, out chosen)) return null;
-            foreach (Change c in chosen) { c.Probability = prob; c.Included = true; }
+            if (!options.TryGetValue(answer.Choice, out chosen))
+                return null;
+            foreach (Change c in chosen)
+            {
+                c.Probability = prob;
+                c.Included = true;
+            }
             return chosen;
         }
 
@@ -424,15 +931,24 @@ namespace Jevboard
             foreach (Position p in s.Positions)
             {
                 string first = p.Items[0];
-                if (first.Length >= 3 && p.Offset <= offset && offset < p.Offset + first.Length) return true;
+                if (first.Length >= 3 && p.Offset <= offset && offset < p.Offset + first.Length)
+                    return true;
             }
             return false;
         }
 
-        static void AddVariant(Snapshot s, JevClient.Question q, Dictionary<string, List<Change>> options, HashSet<string> sentences, string id, List<Change> changes)
+        static void AddVariant(
+            Snapshot s,
+            JevClient.Question q,
+            Dictionary<string, List<Change>> options,
+            HashSet<string> sentences,
+            string id,
+            List<Change> changes
+        )
         {
             string sentence = ApplyChanges(s.Current, changes);
-            if (!sentences.Add(sentence)) return;
+            if (!sentences.Add(sentence))
+                return;
             q.Options.Add(new KeyValuePair<string, string>(id, sentence));
             options[id] = changes;
         }
@@ -445,15 +961,25 @@ namespace Jevboard
             foreach (Change o in optional)
             {
                 bool duplicate = false;
-                foreach (Change c in accepted) if (c.Offset == o.Offset && c.Text == o.Text) { duplicate = true; break; }
-                if (!duplicate) all.Add(o);
+                foreach (Change c in accepted)
+                    if (c.Offset == o.Offset && c.Text == o.Text)
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                if (!duplicate)
+                    all.Add(o);
             }
-            all.Sort(delegate(Change a, Change b)
-            {
-                if (a.Offset != b.Offset) return a.Offset.CompareTo(b.Offset);
-                if (a.Included != b.Included) return a.Included ? -1 : 1;
-                return b.Probability.CompareTo(a.Probability);
-            });
+            all.Sort(
+                delegate(Change a, Change b)
+                {
+                    if (a.Offset != b.Offset)
+                        return a.Offset.CompareTo(b.Offset);
+                    if (a.Included != b.Included)
+                        return a.Included ? -1 : 1;
+                    return b.Probability.CompareTo(a.Probability);
+                }
+            );
             return all;
         }
 
@@ -461,17 +987,31 @@ namespace Jevboard
         static void Remember(List<Change> optional, Change c, string original)
         {
             c.Replaced = original.Substring(c.Offset, c.Text.Length);
-            if (c.Text == c.Replaced) return;
-            foreach (Change o in optional) if (o.Offset == c.Offset && o.Text == c.Text) { if (c.Probability > o.Probability) o.Probability = c.Probability; return; }
+            if (c.Text == c.Replaced)
+                return;
+            foreach (Change o in optional)
+                if (o.Offset == c.Offset && o.Text == c.Text)
+                {
+                    if (c.Probability > o.Probability)
+                        o.Probability = c.Probability;
+                    return;
+                }
             optional.Add(c);
         }
 
         // A new change replaces any accepted change it overlaps; choosing the original text again just drops them.
         static void Merge(List<Change> accepted, Change c, string original)
         {
-            accepted.RemoveAll(delegate(Change old) { return old.Offset < c.Offset + c.Text.Length && c.Offset < old.Offset + old.Text.Length; });
+            accepted.RemoveAll(
+                delegate(Change old)
+                {
+                    return old.Offset < c.Offset + c.Text.Length
+                        && c.Offset < old.Offset + old.Text.Length;
+                }
+            );
             c.Replaced = original.Substring(c.Offset, c.Text.Length);
-            if (c.Text != c.Replaced) accepted.Add(c);
+            if (c.Text != c.Replaced)
+                accepted.Add(c);
         }
 
         internal static string ApplyChanges(string original, List<Change> changes)
@@ -481,9 +1021,22 @@ namespace Jevboard
             while (i < original.Length)
             {
                 Change hit = null;
-                foreach (Change c in changes) if (c.Offset == i) { hit = c; break; }
-                if (hit != null) { sb.Append(hit.Text); i += hit.Text.Length; }
-                else { sb.Append(original[i]); i++; }
+                foreach (Change c in changes)
+                    if (c.Offset == i)
+                    {
+                        hit = c;
+                        break;
+                    }
+                if (hit != null)
+                {
+                    sb.Append(hit.Text);
+                    i += hit.Text.Length;
+                }
+                else
+                {
+                    sb.Append(original[i]);
+                    i++;
+                }
             }
             return sb.ToString();
         }
@@ -495,66 +1048,130 @@ namespace Jevboard
         // Wording chosen on the 16-sentence evaluation in tests\JevboardTests.cs (--live).
         internal static List<JevClient.Question> BuildQuestions(Snapshot s, out string state)
         {
-            state = (s.Context.Length > 0 ? "這句話前面已輸入的文字：「" + s.Context + "」\n" : "")
+            state =
+                (s.Context.Length > 0 ? "這句話前面已輸入的文字：「" + s.Context + "」\n" : "")
                 + "使用者正在用注音輸入法打一句台灣繁體中文。注音輸入法只能靠讀音猜字，常把同音的詞選錯。每一題的所有選項讀音完全相同、只有用字不同，請依整句的語意判斷哪一句才是使用者想打的。";
             List<JevClient.Question> questions = new List<JevClient.Question>();
             foreach (Position p in s.Positions)
             {
-                if (!HasHanzi(p.Items[0])) continue;   // unknown (space/punctuation) or symbol positions get no question
-                JevClient.Question q = new JevClient.Question { Id = "p" + p.Offset, Offset = p.Offset, Instructions = "以下各句只有第 " + (p.Offset + 1) + " 個字開始的詞不同（讀音相同）。哪一句語意正確、通順，且用的是台灣常用的詞？不要選簡體字、生僻字或不成詞的組合。" };
+                if (!HasHanzi(p.Items[0]))
+                    continue; // unknown (space/punctuation) or symbol positions get no question
+                JevClient.Question q = new JevClient.Question
+                {
+                    Id = "p" + p.Offset,
+                    Offset = p.Offset,
+                    Instructions =
+                        "以下各句只有第 "
+                        + (p.Offset + 1)
+                        + " 個字開始的詞不同（讀音相同）。哪一句語意正確、通順，且用的是台灣常用的詞？不要選簡體字、生僻字或不成詞的組合。",
+                };
                 HashSet<string> sentences = new HashSet<string>();
                 for (int i = 0; i < p.Items.Count; i++)
                 {
                     string text = p.Items[i];
-                    if (IsBopomofo(text) || p.Offset + text.Length > s.Current.Length) continue;
-                    if (i > 0 && !AllowedAlternative(text)) continue;
-                    string sentence = s.Current.Substring(0, p.Offset) + text + s.Current.Substring(p.Offset + text.Length);
-                    if (!sentences.Add(sentence)) continue;
-                    if (sentence == s.Current) q.KeepId = "c" + (i + 1);   // the option that leaves the sentence as it is
+                    if (IsBopomofo(text) || p.Offset + text.Length > s.Current.Length)
+                        continue;
+                    if (i > 0 && !AllowedAlternative(text))
+                        continue;
+                    string sentence =
+                        s.Current.Substring(0, p.Offset)
+                        + text
+                        + s.Current.Substring(p.Offset + text.Length);
+                    if (!sentences.Add(sentence))
+                        continue;
+                    if (sentence == s.Current)
+                        q.KeepId = "c" + (i + 1); // the option that leaves the sentence as it is
                     q.Options.Add(new KeyValuePair<string, string>("c" + (i + 1), sentence));
                 }
                 // The converted character may sit on a later page; then no candidate reproduces the sentence and
                 // "keep" stands in for it (it maps to no key and is never a change).
-                if (!sentences.Contains(s.Current) && q.Options.Count > 0) { q.KeepId = "keep"; q.Options.Insert(0, new KeyValuePair<string, string>("keep", s.Current)); }
-                if (q.Options.Count > 1) questions.Add(q);
+                if (!sentences.Contains(s.Current) && q.Options.Count > 0)
+                {
+                    q.KeepId = "keep";
+                    q.Options.Insert(0, new KeyValuePair<string, string>("keep", s.Current));
+                }
+                if (q.Options.Count > 1)
+                    questions.Add(q);
             }
             return questions;
         }
 
         // Left to right; a multi-character candidate covers the following offsets. A change needs Jev to pick something
         // other than the option that keeps the sentence, with at least ProposeThreshold and more than that option gets.
-        internal const double OptionalThreshold = 0.3;   // alternatives at least this likely are shown, switched off
+        internal const double OptionalThreshold = 0.3; // alternatives at least this likely are shown, switched off
         internal const int OptionalPerPosition = 2;
 
-        internal static List<Change> Propose(Snapshot s, List<JevClient.Question> questions, Dictionary<string, JevClient.Answer> answers)
+        internal static List<Change> Propose(
+            Snapshot s,
+            List<JevClient.Question> questions,
+            Dictionary<string, JevClient.Answer> answers
+        )
         {
             List<Change> changes = new List<Change>();
             foreach (JevClient.Question q in questions)
             {
                 JevClient.Answer a;
-                if (!answers.TryGetValue(q.Id, out a) || !a.Ok) continue;
+                if (!answers.TryGetValue(q.Id, out a) || !a.Ok)
+                    continue;
                 Position p = null;
-                foreach (Position candidate in s.Positions) if (candidate.Offset == q.Offset) { p = candidate; break; }
-                if (p == null) continue;
-                double keep; a.Probabilities.TryGetValue(q.KeepId, out keep);
-                List<KeyValuePair<string, double>> ranked = new List<KeyValuePair<string, double>>();
+                foreach (Position candidate in s.Positions)
+                    if (candidate.Offset == q.Offset)
+                    {
+                        p = candidate;
+                        break;
+                    }
+                if (p == null)
+                    continue;
+                double keep;
+                a.Probabilities.TryGetValue(q.KeepId, out keep);
+                List<KeyValuePair<string, double>> ranked =
+                    new List<KeyValuePair<string, double>>();
                 foreach (KeyValuePair<string, double> kv in a.Probabilities)
-                    if (kv.Key != q.KeepId && kv.Key.StartsWith("c") && kv.Value >= OptionalThreshold) ranked.Add(kv);
-                ranked.Sort(delegate(KeyValuePair<string, double> x, KeyValuePair<string, double> y) { return y.Value.CompareTo(x.Value); });
+                    if (
+                        kv.Key != q.KeepId
+                        && kv.Key.StartsWith("c")
+                        && kv.Value >= OptionalThreshold
+                    )
+                        ranked.Add(kv);
+                ranked.Sort(
+                    delegate(KeyValuePair<string, double> x, KeyValuePair<string, double> y)
+                    {
+                        return y.Value.CompareTo(x.Value);
+                    }
+                );
                 int shown = 0;
                 for (int r = 0; r < ranked.Count && shown < OptionalPerPosition; r++)
                 {
                     int idx = int.Parse(ranked[r].Key.Substring(1)) - 1;
-                    if (idx < 0 || idx >= p.Items.Count) continue;
+                    if (idx < 0 || idx >= p.Items.Count)
+                        continue;
                     string text = p.Items[idx];
-                    if (q.Offset + text.Length > s.Current.Length) continue;
+                    if (q.Offset + text.Length > s.Current.Length)
+                        continue;
                     string replaced = s.Current.Substring(q.Offset, text.Length);
-                    if (text == replaced || IsGenderSwap(text, replaced)) continue;
+                    if (text == replaced || IsGenderSwap(text, replaced))
+                        continue;
                     double prob = ranked[r].Value;
-                    Change c = new Change { Offset = q.Offset, Text = text, Replaced = replaced, Probability = prob, Included = false };
+                    Change c = new Change
+                    {
+                        Offset = q.Offset,
+                        Text = text,
+                        Replaced = replaced,
+                        Probability = prob,
+                        Included = false,
+                    };
                     bool covered = false;
-                    foreach (Change other in changes) if (other.Included && Change.Overlaps(other, c)) { covered = true; break; }
-                    c.Included = r == 0 && prob >= ProposeThreshold && prob >= ProposeMargin * keep && !covered;
+                    foreach (Change other in changes)
+                        if (other.Included && Change.Overlaps(other, c))
+                        {
+                            covered = true;
+                            break;
+                        }
+                    c.Included =
+                        r == 0
+                        && prob >= ProposeThreshold
+                        && prob >= ProposeMargin * keep
+                        && !covered;
                     changes.Add(c);
                     shown++;
                 }
@@ -562,7 +1179,14 @@ namespace Jevboard
             return changes;
         }
 
-        internal static int IncludedCount(List<Change> changes) { int n = 0; foreach (Change c in changes) if (c.Included) n++; return n; }
+        internal static int IncludedCount(List<Change> changes)
+        {
+            int n = 0;
+            foreach (Change c in changes)
+                if (c.Included)
+                    n++;
+            return n;
+        }
 
         // Switching a row on switches off every included row whose range overlaps it (same position, or a word that
         // covers it); switching off never touches the others.
@@ -570,15 +1194,19 @@ namespace Jevboard
         {
             Change c = changes[index];
             c.Included = !c.Included;
-            if (!c.Included) return;
-            foreach (Change other in changes) if (other != c && other.Included && Change.Overlaps(other, c)) other.Included = false;
+            if (!c.Included)
+                return;
+            foreach (Change other in changes)
+                if (other != c && other.Included && Change.Overlaps(other, c))
+                    other.Included = false;
         }
 
         // 你/妳 and 他/她 differ only by the addressee's gender, which the sentence rarely tells; never guess it.
         // (它/牠 → 他/她 is a real correction and stays allowed.)
         internal static bool IsGenderSwap(string text, string replaced)
         {
-            if (text.Length != 1 || replaced.Length != 1) return false;
+            if (text.Length != 1 || replaced.Length != 1)
+                return false;
             string pair = text + replaced;
             return pair == "你妳" || pair == "妳你" || pair == "他她" || pair == "她他";
         }
@@ -586,13 +1214,28 @@ namespace Jevboard
         // A single character offered as an alternative must be frequent (Big5 common block), so obscure variants such
         // as 懽 never appear; a word the IME lists (蜚語, 流言蜚語) may contain a less frequent character, but nothing
         // outside Big5 (simplified forms such as 办).
-        internal static bool AllowedAlternative(string text) { return text.Length > 1 ? InBig5(text) : IsCommonHanzi(text); }
+        internal static bool AllowedAlternative(string text)
+        {
+            return text.Length > 1 ? InBig5(text) : IsCommonHanzi(text);
+        }
 
-        static readonly Encoding big5 = Encoding.GetEncoding(950, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        static readonly Encoding big5 = Encoding.GetEncoding(
+            950,
+            EncoderFallback.ExceptionFallback,
+            DecoderFallback.ExceptionFallback
+        );
 
         internal static bool InBig5(string text)
         {
-            try { big5.GetBytes(text); return true; } catch (EncoderFallbackException) { return false; }
+            try
+            {
+                big5.GetBytes(text);
+                return true;
+            }
+            catch (EncoderFallbackException)
+            {
+                return false;
+            }
         }
 
         // True when every character is in Big5's frequently-used block (A440–C67E), a symbol, or ASCII. Characters
@@ -602,52 +1245,105 @@ namespace Jevboard
         {
             foreach (char ch in text)
             {
-                if (ch < 0x80) continue;
+                if (ch < 0x80)
+                    continue;
                 byte[] bytes;
-                try { bytes = big5.GetBytes(new string(ch, 1)); } catch (EncoderFallbackException) { return false; }
-                if (bytes.Length != 2 || bytes[0] < 0xA4) continue;   // symbols and punctuation
-                if (bytes[0] > 0xC6 || (bytes[0] == 0xC6 && bytes[1] > 0x7E)) return false;
+                try
+                {
+                    bytes = big5.GetBytes(new string(ch, 1));
+                }
+                catch (EncoderFallbackException)
+                {
+                    return false;
+                }
+                if (bytes.Length != 2 || bytes[0] < 0xA4)
+                    continue; // symbols and punctuation
+                if (bytes[0] > 0xC6 || (bytes[0] == 0xC6 && bytes[1] > 0x7E))
+                    return false;
             }
             return true;
         }
 
         internal static bool HasHanzi(string text)
         {
-            foreach (char ch in text) if (ch >= '一' && ch <= '鿿') return true;
+            foreach (char ch in text)
+                if (ch >= '一' && ch <= '鿿')
+                    return true;
             return false;
         }
 
         internal static bool IsBopomofo(string text)
         {
-            foreach (char ch in text) if ((ch >= '㄀' && ch <= 'ㄯ') || ch == 'ˊ' || ch == 'ˇ' || ch == 'ˋ' || ch == '˙') return true;
+            foreach (char ch in text)
+                if ((ch >= '㄀' && ch <= 'ㄯ') || ch == 'ˊ' || ch == 'ˇ' || ch == 'ˋ' || ch == '˙')
+                    return true;
             return false;
         }
 
         void ApplyProposal()
         {
             Snapshot s = current;
-            if (s == null || busy) return;
+            if (s == null || busy)
+                return;
             List<Change> included = overlay.IncludedChanges();
-            if (included.Count == 0) { Cancel("nothing included"); return; }
-            if (!TargetUnchanged(s)) { Cancel("target changed at apply"); return; }
-            int gen = s.Generation; busy = true;
-            overlay.ShowStatus("套用中…（請勿操作鍵盤）");
-            if (s.Exact && ApplyByPaste(s, included, gen)) return;
-            Log.Write("gen " + gen + " apply changes=" + included.Count + " via candidate keys");
-            Worker(delegate
+            if (included.Count == 0)
             {
-                string err = Candidates.Apply(s.Popup, included, delegate { return gen != generation; });
-                overlay.BeginInvoke(new Action(delegate
+                Cancel("nothing included");
+                return;
+            }
+            if (!TargetUnchanged(s))
+            {
+                Cancel("target changed at apply");
+                return;
+            }
+            int gen = s.Generation;
+            busy = true;
+            overlay.ShowStatus("套用中…（請勿操作鍵盤）");
+            if (s.Exact && ApplyByPaste(s, included, gen))
+                return;
+            Log.Write("gen " + gen + " apply changes=" + included.Count + " via candidate keys");
+            Worker(
+                delegate
                 {
-                    busy = false;
-                    if (gen != generation) return;
-                    if (err == null) { Log.Write("gen " + gen + " applied"); Cancel(null); }
-                    else { Log.Write("gen " + gen + " apply stopped"); Fail(err); }
-                }));
-            });
+                    string err = Candidates.Apply(
+                        s.Popup,
+                        included,
+                        delegate
+                        {
+                            return gen != generation;
+                        }
+                    );
+                    overlay.BeginInvoke(
+                        new Action(
+                            delegate
+                            {
+                                busy = false;
+                                if (gen != generation)
+                                    return;
+                                if (err == null)
+                                {
+                                    Log.Write("gen " + gen + " applied");
+                                    Cancel(null);
+                                }
+                                else
+                                {
+                                    Log.Write("gen " + gen + " apply stopped");
+                                    Fail(err);
+                                }
+                            }
+                        )
+                    );
+                }
+            );
         }
 
-        internal enum KeyDecision { Apply, Toggle, CancelAndSwallow, CancelAndPass }
+        internal enum KeyDecision
+        {
+            Apply,
+            Toggle,
+            CancelAndSwallow,
+            CancelAndPass,
+        }
 
         // Tab applies a shown proposal, a digit toggles that row; Esc closes only the overlay; any other key cancels
         // and goes through to the IME.
@@ -655,17 +1351,23 @@ namespace Jevboard
         {
             if (proposalShowing && !busy)
             {
-                if (vk == Native.VK_TAB) return KeyDecision.Apply;
-                if (RowIndex(vk) >= 0) return KeyDecision.Toggle;
+                if (vk == Native.VK_TAB)
+                    return KeyDecision.Apply;
+                if (RowIndex(vk) >= 0)
+                    return KeyDecision.Toggle;
             }
-            return vk == Native.VK_ESCAPE ? KeyDecision.CancelAndSwallow : KeyDecision.CancelAndPass;
+            return vk == Native.VK_ESCAPE
+                ? KeyDecision.CancelAndSwallow
+                : KeyDecision.CancelAndPass;
         }
 
         // 1–9 on the main keyboard or the numeric keypad → row 0–8.
         internal static int RowIndex(int vk)
         {
-            if (vk >= 0x31 && vk <= 0x39) return vk - 0x31;
-            if (vk >= Native.VK_NUMPAD1 && vk <= Native.VK_NUMPAD1 + 8) return vk - Native.VK_NUMPAD1;
+            if (vk >= 0x31 && vk <= 0x39)
+                return vk - 0x31;
+            if (vk >= Native.VK_NUMPAD1 && vk <= Native.VK_NUMPAD1 + 8)
+                return vk - Native.VK_NUMPAD1;
             return -1;
         }
 
@@ -678,30 +1380,55 @@ namespace Jevboard
             string savedText = null;
             try
             {
-                if (Clipboard.ContainsText()) savedText = Clipboard.GetText();
+                if (Clipboard.ContainsText())
+                    savedText = Clipboard.GetText();
                 Clipboard.SetText(text);
             }
-            catch (Exception ex) { Log.Write("gen " + gen + " clipboard unavailable: " + ex.GetType().Name); return false; }
-            Log.Write("gen " + gen + " apply changes=" + included.Count + " via paste");
-            Worker(delegate
+            catch (Exception ex)
             {
-                bool ok = Candidates.CloseList(s.Popup) && gen == generation;
-                if (ok)
+                Log.Write("gen " + gen + " clipboard unavailable: " + ex.GetType().Name);
+                return false;
+            }
+            Log.Write("gen " + gen + " apply changes=" + included.Count + " via paste");
+            Worker(
+                delegate
                 {
-                    Native.Tap(Native.VK_ESCAPE);          // cancel the composition
-                    Thread.Sleep(60);
-                    Native.Chord(Native.VK_CONTROL, (ushort)'V');
-                    Thread.Sleep(120);
+                    bool ok = Candidates.CloseList(s.Popup) && gen == generation;
+                    if (ok)
+                    {
+                        Native.Tap(Native.VK_ESCAPE); // cancel the composition
+                        Thread.Sleep(60);
+                        Native.Chord(Native.VK_CONTROL, (ushort)'V');
+                        Thread.Sleep(120);
+                    }
+                    overlay.BeginInvoke(
+                        new Action(
+                            delegate
+                            {
+                                try
+                                {
+                                    if (savedText != null)
+                                        Clipboard.SetText(savedText);
+                                }
+                                catch (Exception) { }
+                                busy = false;
+                                if (gen != generation)
+                                    return;
+                                if (ok)
+                                {
+                                    Log.Write("gen " + gen + " applied");
+                                    Cancel(null);
+                                }
+                                else
+                                {
+                                    Log.Write("gen " + gen + " apply stopped");
+                                    Fail("候選清單沒有關閉，未套用");
+                                }
+                            }
+                        )
+                    );
                 }
-                overlay.BeginInvoke(new Action(delegate
-                {
-                    try { if (savedText != null) Clipboard.SetText(savedText); } catch (Exception) { }
-                    busy = false;
-                    if (gen != generation) return;
-                    if (ok) { Log.Write("gen " + gen + " applied"); Cancel(null); }
-                    else { Log.Write("gen " + gen + " apply stopped"); Fail("候選清單沒有關閉，未套用"); }
-                }));
-            });
+            );
             return true;
         }
 
@@ -709,41 +1436,84 @@ namespace Jevboard
         {
             switch (DecideKey(vk, overlay.HasProposal, busy))
             {
-                case KeyDecision.Apply: ApplyProposal(); return true;
-                case KeyDecision.Toggle: overlay.ToggleRow(RowIndex(vk)); return true;
-                case KeyDecision.CancelAndSwallow: Cancel("key " + vk + " pressed"); return true;
-                default: Cancel("key " + vk + " pressed"); return false;
+                case KeyDecision.Apply:
+                    ApplyProposal();
+                    return true;
+                case KeyDecision.Toggle:
+                    overlay.ToggleRow(RowIndex(vk));
+                    return true;
+                case KeyDecision.CancelAndSwallow:
+                    Cancel("key " + vk + " pressed");
+                    return true;
+                default:
+                    Cancel("key " + vk + " pressed");
+                    return false;
             }
         }
 
         void Fail(string message)
         {
-            overlay.ShowStatus(message); overlay.AutoHide();
-            watch.Stop(); current = null; generation++;
+            overlay.ShowStatus(message);
+            overlay.AutoHide();
+            watch.Stop();
+            current = null;
+            generation++;
         }
 
         void Cancel(string reason)
         {
-            if (reason != null && current != null) Log.Write("gen " + current.Generation + " cancelled: " + reason);
-            watch.Stop(); current = null; generation++;
+            if (reason != null && current != null)
+                Log.Write("gen " + current.Generation + " cancelled: " + reason);
+            watch.Stop();
+            current = null;
+            generation++;
             overlay.HideOverlay();
         }
 
         static void Worker(ThreadStart work)
         {
-            Thread t = new Thread(delegate() { try { work(); } catch (Exception ex) { Log.Write("worker error " + ex.GetType().Name + ": " + ex.Message); } });
-            t.IsBackground = true; t.SetApartmentState(ApartmentState.MTA); t.Start();
+            Thread t = new Thread(
+                delegate()
+                {
+                    try
+                    {
+                        work();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Write("worker error " + ex.GetType().Name + ": " + ex.Message);
+                    }
+                }
+            );
+            t.IsBackground = true;
+            t.SetApartmentState(ApartmentState.MTA);
+            t.Start();
         }
 
         static Native.RECT ToScreen(IntPtr caretWindow, Native.RECT caret)
         {
-            if (caretWindow == IntPtr.Zero) return new Native.RECT();
-            Native.POINT tl = new Native.POINT { x = caret.left, y = caret.top }, br = new Native.POINT { x = caret.right, y = caret.bottom };
-            Native.ClientToScreen(caretWindow, ref tl); Native.ClientToScreen(caretWindow, ref br);
-            return new Native.RECT { left = tl.x, top = tl.y, right = br.x, bottom = br.y };
+            if (caretWindow == IntPtr.Zero)
+                return new Native.RECT();
+            Native.POINT tl = new Native.POINT { x = caret.left, y = caret.top },
+                br = new Native.POINT { x = caret.right, y = caret.bottom };
+            Native.ClientToScreen(caretWindow, ref tl);
+            Native.ClientToScreen(caretWindow, ref br);
+            return new Native.RECT
+            {
+                left = tl.x,
+                top = tl.y,
+                right = br.x,
+                bottom = br.y,
+            };
         }
 
-        protected override void ExitThreadCore() { LocalServer.Stop(); hotkey.Dispose(); tray.Visible = false; base.ExitThreadCore(); }
+        protected override void ExitThreadCore()
+        {
+            LocalServer.Stop();
+            hotkey.Dispose();
+            tray.Visible = false;
+            base.ExitThreadCore();
+        }
     }
 
     static class Program
@@ -756,7 +1526,8 @@ namespace Jevboard
             bool created;
             using (new Mutex(true, "Jevboard.SingleInstance", out created))
             {
-                if (!created) return;
+                if (!created)
+                    return;
                 Application.Run(new App());
             }
         }
