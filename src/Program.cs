@@ -336,6 +336,7 @@ namespace Jevboard
                 Log.Write("trigger ignored: busy");
                 return;
             }
+            var setup = System.Diagnostics.Stopwatch.StartNew();
             Cancel(null);
             int gen = ++generation;
             IntPtr fg = Native.GetForegroundWindow();
@@ -358,7 +359,7 @@ namespace Jevboard
             watch.Start();
             busy = true;
             overlay.ShowStatus("讀取整句候選中…（請勿操作鍵盤）", anchor);
-            Log.Write("gen " + gen + " harvest start");
+            Log.Write("gen " + gen + " harvest start setup_ms=" + setup.ElapsedMilliseconds);
             Worker(
                 delegate
                 {
@@ -574,7 +575,8 @@ namespace Jevboard
                 overlay.SetStatus("AI 暫不可用（" + error + "）；按 Esc 關閉");
                 return;
             }
-            int on = IncludedCount(changes);
+            List<Change> included = AutoChanges(changes);
+            int on = included.Count;
             Log.Write(
                 "gen " + gen + " proposal changes=" + on + " optional=" + (changes.Count - on)
             );
@@ -585,8 +587,9 @@ namespace Jevboard
                 overlay.AutoHide();
                 return;
             }
-            overlay.ShowProposal("BERT 修改 " + on + " 處", changes);
-            ApplyProposal();
+            // Avoid creating and immediately discarding a clickable row per
+            // suggestion when there is no opportunity to edit the selection.
+            ApplyProposal(included);
         }
 
         internal const int MaxRounds = 3;
@@ -1304,12 +1307,21 @@ namespace Jevboard
             return false;
         }
 
+        internal static List<Change> AutoChanges(List<Change> changes)
+        {
+            return changes.FindAll(c => c.Included);
+        }
+
         void ApplyProposal()
+        {
+            ApplyProposal(overlay.IncludedChanges());
+        }
+
+        void ApplyProposal(List<Change> included)
         {
             Snapshot s = current;
             if (s == null || busy)
                 return;
-            List<Change> included = overlay.IncludedChanges();
             if (included.Count == 0)
             {
                 Cancel("nothing included");

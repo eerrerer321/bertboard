@@ -1455,11 +1455,19 @@ namespace Jevboard.Tests
                 Overlay.ProposedText("由於好好吃", changes),
                 "included change is marked"
             );
+            Eq(1, App.AutoChanges(changes).Count, "automatic apply takes included words");
             changes[0].Included = false;
+            Eq(0, App.AutoChanges(changes).Count, "automatic apply ignores optional words");
             Eq(
                 "由於‹1›好好吃",
                 Overlay.ProposedText("由於好好吃", changes),
                 "excluded change leaves the sentence but marks the span with its row number"
+            );
+            changes.Add(new Change { Offset = 2, Text = "號" });
+            var selected = App.AutoChanges(changes);
+            Check(
+                selected.Count == 1 && selected[0] == changes[1] && changes.Count == 2,
+                "automatic apply filters without changing the proposal"
             );
         }
     }

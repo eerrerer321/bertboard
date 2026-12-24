@@ -29,7 +29,9 @@ UNKNOWN = -30.0   # log-probability of a character the model does not know
 with open(os.path.join(MODEL_DIR, "vocab.txt"), encoding="utf-8") as f:
     vocab = {line.rstrip("\n"): i for i, line in enumerate(f)}
 options = ort.SessionOptions()
-options.intra_op_num_threads = 2   # more threads, or spinning ones, slow the IME down and are no faster here
+# Leave room for the IME and editor. Four workers won on the 12-thread
+# laptop; keep the previous setting on smaller or unknown machines.
+options.intra_op_num_threads = 4 if (os.cpu_count() or 1) >= 8 else 2
 options.add_session_config_entry("session.intra_op.allow_spinning", "0")
 masked_model = os.path.join(MODEL_DIR, "masked_int8.onnx")
 masked_only = os.path.isfile(masked_model)
