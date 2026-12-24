@@ -34,7 +34,7 @@ namespace Jevboard
             return failure == null ? result : null;
         }
 
-        // Offsets of `current` where a homophone fits better, or null on failure; `better` is the sentence with them replaced.
+        // Offsets of `current` where a homophone fits better, or null on failure; `better` is the sentence with the clear ones replaced.
         public static List<int> Suspects(string context, string current, out string better)
         {
             better = null;

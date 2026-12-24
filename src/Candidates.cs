@@ -38,6 +38,7 @@ namespace Jevboard
         public string Current = "";   // the composition: exact when read from the editor's text, else first candidates
         public bool Exact;            // Current came from the editor's TextPattern, so pasting it back is safe
         public string Context = "";
+        public string Better;         // the scorer's own rewrite of Current from homophones alone, or null
     }
 
     static class Candidates
@@ -291,9 +292,9 @@ namespace Jevboard
         // editor exposes the composition text, it is what lies between the caret after End and the caret after Home;
         // the scorer then names the suspicious offsets and only those lists are opened. Any doubt returns null and the
         // caller does the full walk. `exact` is true when the text came from UIA TextPattern.
-        public static List<Position> QuickHarvest(IntPtr popup, IntPtr focus, SuspectFinder suspects, Func<bool> aborted, out string sentence, out string committed, out bool exact)
+        public static List<Position> QuickHarvest(IntPtr popup, IntPtr focus, SuspectFinder suspects, Func<bool> aborted, out string sentence, out string committed, out bool exact, out string better)
         {
-            sentence = committed = null; exact = false;
+            sentence = committed = better = null; exact = false;
             Stopwatch clock = Stopwatch.StartNew();
             if (noQuick.Contains(focus.ToInt64()) || !CloseList(popup)) return null;
             Native.Tap(Native.VK_END);
@@ -310,7 +311,6 @@ namespace Jevboard
             if (sentence.Length > 40) return null;
             foreach (char ch in sentence) if (char.IsSurrogate(ch) || char.IsControl(ch)) return null;
             long textMs = clock.ElapsedMilliseconds;
-            string better;
             List<int> offsets = suspects(start.Length > 40 ? start.Substring(start.Length - 40) : start, sentence, out better);
             if (offsets == null || better == null || better.Length != sentence.Length) return null;
             long scoreMs = clock.ElapsedMilliseconds;

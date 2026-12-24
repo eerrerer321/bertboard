@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -11,11 +13,33 @@ namespace Jevboard
 {
     static class Log
     {
+        internal const int KeepDays = 7;   // today included
         static readonly string path = Path.Combine(Settings.Dir, "jevboard.log");
+        static readonly object gate = new object();
+        static DateTime prunedOn;
         public static void Write(string line)
         {
             // Never log the API key, candidate text, sentences or editor content.
-            try { Directory.CreateDirectory(Settings.Dir); File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss.fff ") + line + "\r\n", Encoding.UTF8); } catch { }
+            DateTime now = DateTime.Now;
+            lock (gate)
+            {
+                // First write after starting, and after midnight when left running.
+                if (prunedOn != now.Date) { prunedOn = now.Date; try { Prune(path, now); } catch { } }
+                try { Directory.CreateDirectory(Settings.Dir); File.AppendAllText(path, now.ToString("yyyy-MM-dd HH:mm:ss.fff ", CultureInfo.InvariantCulture) + line + "\r\n", Encoding.UTF8); } catch { }
+            }
+        }
+
+        // Lines are in time order, so everything up to the last expired line goes, including undated lines before it
+        // (written by versions that logged the time only).
+        internal static void Prune(string file, DateTime now)
+        {
+            if (!File.Exists(file)) return;
+            string[] lines = File.ReadAllLines(file, Encoding.UTF8);
+            DateTime oldest = now.Date.AddDays(1 - KeepDays), day;
+            int drop = 0;
+            for (int i = 0; i < lines.Length; i++)
+                if (lines[i].Length >= 10 && DateTime.TryParseExact(lines[i].Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day) && day < oldest) drop = i + 1;
+            if (drop > 0) File.WriteAllLines(file, lines.Skip(drop).ToArray(), Encoding.UTF8);
         }
     }
 
@@ -153,15 +177,15 @@ namespace Jevboard
                 // The mode was checked at the first tap; Shift between the two taps can still switch it.
                 if (!InChineseMode(focus)) { overlay.BeginInvoke(new Action(delegate { busy = false; if (gen == generation) Fail("輸入法在英數模式，請先切回中文再雙擊"); })); return; }
                 IntPtr popup = Candidates.OpenList(caretScreen, aborted);
-                string sentence = null, committed = null; bool exact = false;
-                List<Position> positions = popup == IntPtr.Zero ? null : Candidates.QuickHarvest(popup, focus, JevClient.Suspects, aborted, out sentence, out committed, out exact);
+                string sentence = null, committed = null, better = null; bool exact = false;
+                List<Position> positions = popup == IntPtr.Zero ? null : Candidates.QuickHarvest(popup, focus, JevClient.Suspects, aborted, out sentence, out committed, out exact, out better);
                 if (positions == null) { sentence = null; if (popup != IntPtr.Zero && !aborted()) positions = Candidates.Harvest(popup, aborted); }
-                overlay.BeginInvoke(new Action(delegate { busy = false; OnHarvested(gen, popup, positions, sentence, committed, exact); }));
+                overlay.BeginInvoke(new Action(delegate { busy = false; OnHarvested(gen, popup, positions, sentence, committed, exact, better); }));
             });
         }
 
         // `sentence` is set when only the suspicious positions were read (QuickHarvest).
-        void OnHarvested(int gen, IntPtr popup, List<Position> positions, string sentence, string committed, bool exact)
+        void OnHarvested(int gen, IntPtr popup, List<Position> positions, string sentence, string committed, bool exact, string better)
         {
             if (gen != generation || current == null) return;
             if (popup == IntPtr.Zero) { Log.Write("gen " + gen + " no candidate list after Down: no composition"); Fail("沒有偵測到注音組字；請先打字再雙擊 Caps Lock"); return; }
@@ -176,6 +200,7 @@ namespace Jevboard
             }
             current.Current = resolved ?? Candidates.CurrentText(positions);
             current.Exact = exact;
+            current.Better = sentence != null ? better : null;
             current.Context = Candidates.ContextFor(current.Context, resolved != null ? committed : null, positions, 40);
             Log.Write("gen " + gen + (sentence != null ? " quick" : "") + " harvested chars=" + current.Current.Length + " lists=" + positions.Count + " current=" + (resolved != null ? "text pattern" : "first candidates") + " context=" + current.Context.Length);
             if (positions.Count == 0) { overlay.ShowSentence(current.Current, "BERT 沒有建議修改"); overlay.AutoHide(); return; }
@@ -186,6 +211,7 @@ namespace Jevboard
             Worker(delegate
             {
                 string error = null;
+                if (s.Better == null) { string rewrite; JevClient.Suspects(s.Context, s.Current, out rewrite); s.Better = rewrite; }
                 List<Change> changes = Refine(s, delegate(string state, List<JevClient.Question> questions)
                 {
                     if (gen != generation) return null;
@@ -222,7 +248,39 @@ namespace Jevboard
         }
 
         internal const int MaxRounds = 3;
+        internal const double BetterProbability = 0.82;   // what SURE_GAIN in server\bert_server.py amounts to, at least
 
+        // The changes that turn the sentence into s.Better, as far as the IME offers them. Neighbouring characters were
+        // chosen to go together, so when the IME lacks one of them none is taken.
+        internal static List<Change> FromBetter(Snapshot s)
+        {
+            List<Change> changes = new List<Change>();
+            if (s.Better == null || s.Better.Length != s.Current.Length) return changes;
+            int covered = 0;
+            foreach (Position p in s.Positions)
+            {
+                if (p.Offset < covered) continue;
+                string best = null;
+                foreach (string text in p.Items)
+                    if (p.Offset + text.Length <= s.Current.Length && s.Better.Substring(p.Offset, text.Length) == text && s.Current.Substring(p.Offset, text.Length) != text
+                        && AllowedAlternative(text) && (best == null || text.Length > best.Length)) best = text;
+                if (best == null) continue;
+                changes.Add(new Change { Offset = p.Offset, Text = best, Probability = BetterProbability });
+                covered = p.Offset + best.Length;
+            }
+            for (int start = 0; start < s.Current.Length; start++)
+            {
+                if (s.Current[start] == s.Better[start]) continue;
+                int end = start; bool complete = true;
+                for (; end < s.Current.Length && s.Current[end] != s.Better[end]; end++)
+                    if (!changes.Exists(delegate(Change c) { return c.Offset <= end && end < c.End; })) complete = false;
+                if (!complete) changes.RemoveAll(delegate(Change c) { return c.Offset < end && start < c.End; });
+                start = end;
+            }
+            return changes;
+        }
+
+        // Starts from the scorer's own rewrite (FromBetter), then asks in rounds.
         // Rounds of questions: each round's accepted changes are applied to the sentence before asking again, so a
         // correction that only makes sense once a neighbouring character is fixed (蜚語 once 與 became 語) can surface
         // in the next round. Changes stay expressed against the original composition, which is what Apply works on.
@@ -230,7 +288,9 @@ namespace Jevboard
         internal static List<Change> Refine(Snapshot s, Func<string, List<JevClient.Question>, Dictionary<string, JevClient.Answer>> ask, int maxRounds)
         {
             List<Change> accepted = new List<Change>(), optional = new List<Change>();
-            string baseText = s.Current;
+            foreach (Change c in FromBetter(s)) Merge(accepted, c, s.Current);
+            bool seeded = accepted.Count > 0;
+            string baseText = ApplyChanges(s.Current, accepted);
             string firstState = null; List<JevClient.Question> firstQuestions = null; Dictionary<string, JevClient.Answer> firstAnswers = null;
             for (int round = 1; round <= maxRounds; round++)
             {
@@ -239,7 +299,7 @@ namespace Jevboard
                 List<JevClient.Question> questions = BuildQuestions(view, out state);
                 if (questions.Count == 0) break;
                 Dictionary<string, JevClient.Answer> answers = AskBothOrders(ask, state, questions);
-                if (answers == null) return round == 1 ? null : Finish(accepted, optional);
+                if (answers == null) return round == 1 && !seeded ? null : Finish(accepted, optional);
                 if (round == 1) { firstState = state; firstQuestions = questions; firstAnswers = answers; }
                 List<Change> changes = Propose(view, questions, answers);
                 int included = 0;
@@ -251,7 +311,7 @@ namespace Jevboard
                 if (included == 0) break;
                 baseText = ApplyChanges(s.Current, accepted);
             }
-            if (accepted.Count == 0 && firstAnswers != null)
+            if (accepted.Count == 0 && !seeded && firstAnswers != null)
             {
                 List<Change> pair = PairStage(s, firstState, firstQuestions, firstAnswers, ask);
                 if (pair != null) foreach (Change c in pair) Merge(accepted, c, s.Current);

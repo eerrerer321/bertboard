@@ -198,7 +198,7 @@ Each double-tap sends the following over HTTPS to `api.typesafe.ai`. Nothing els
 - The candidates at each position
 - Up to 40 characters of committed text before the cursor, as context
 
-The log at `%LOCALAPPDATA%\Jevboard\jevboard.log` records only events, generation numbers, candidate ids and probabilities, and window class names. It never records the key, the sentence, or candidate text.
+The log at `%LOCALAPPDATA%\Jevboard\jevboard.log` records only events, generation numbers, candidate ids and probabilities, and window class names. It never records the key, the sentence, or candidate text. Only the last 7 days are kept.
 
 The key is stored in `%LOCALAPPDATA%\Jevboard\key.bin`, encrypted with Windows DPAPI in user scope. Only the same Windows account can decrypt it.
 

@@ -47,7 +47,7 @@ namespace Jevboard.Tests
         {
             Console.OutputEncoding = Encoding.UTF8;
             if (Array.IndexOf(args, "--preview") >= 0) return Preview();
-            Action[] tests = { TestCurrentText, TestResolveCurrent, TestBopomofo, TestCommonHanzi, TestQuestions, TestRareAlternatives, TestUnknownPositions, TestParse, TestPropose, TestProposedText, TestRefine, TestPairStage, TestBothOrders, TestKeys };
+            Action[] tests = { TestCurrentText, TestLogPrune, TestFromBetter, TestResolveCurrent, TestBopomofo, TestCommonHanzi, TestQuestions, TestRareAlternatives, TestUnknownPositions, TestParse, TestPropose, TestProposedText, TestRefine, TestPairStage, TestBothOrders, TestKeys };
             foreach (Action test in tests)
             {
                 try { test(); }
@@ -89,6 +89,38 @@ namespace Jevboard.Tests
             System.Windows.Forms.Application.Run();
             Console.WriteLine("preview saved to bin\\overlay-preview.png");
             return 0;
+        }
+
+        static void TestLogPrune()
+        {
+            string file = System.IO.Path.GetTempFileName();
+            try
+            {
+                DateTime now = new DateTime(2026, 12, 31, 0, 0, 5);
+                System.IO.File.WriteAllText(file, "14:00:00.000 undated\r\n2026-12-25 09:00:00.000 oldest kept\r\n2026-12-31 00:00:01.000 today\r\n");
+                Log.Prune(file, now);
+                Eq("3", System.IO.File.ReadAllLines(file).Length.ToString(), "log: nothing expired, nothing removed");
+                Log.Prune(file, now.AddDays(1));
+                Eq("2026-12-31 00:00:01.000 today", string.Join("|", System.IO.File.ReadAllLines(file)), "log: expired line and the undated one before it removed");
+                Log.Prune(file, now.AddDays(30));
+                Eq("0", System.IO.File.ReadAllLines(file).Length.ToString(), "log: everything expired");
+            }
+            finally { System.IO.File.Delete(file); }
+        }
+
+        static void TestFromBetter()
+        {
+            Snapshot s = new Snapshot { Current = "在是一次", Better = "再試一次" };
+            s.Positions.Add(new Position { Offset = 0, Items = new List<string> { "在", "再" } });
+            s.Positions.Add(new Position { Offset = 1, Items = new List<string> { "是", "試" } });
+            List<Change> none = App.Refine(s, delegate { return null; }, 3);
+            Eq("再試一次", App.ApplyChanges(s.Current, none), "better: taken even when the questions fail");
+            s.Positions[1].Items.Remove("試");
+            Eq("0", App.FromBetter(s).Count.ToString(), "better: half of a neighbouring pair is not taken");
+            s.Positions.RemoveAt(1); s.Positions[0].Items.Add("再試");
+            Eq("再試一次", App.ApplyChanges(s.Current, App.FromBetter(s)), "better: a word covers both characters");
+            s.Better = null;
+            Check(App.Refine(s, delegate { return null; }, 3) == null, "better: without it a failed request is still a failure");
         }
 
         static void TestCurrentText()

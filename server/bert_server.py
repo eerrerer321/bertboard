@@ -1,7 +1,8 @@
 """Offline homophone scorer for Jevboard: a masked language model behind the /v1/systemone request shape.
 
 For every option the span that differs from the current sentence is masked, and the model's log-probability of the
-option's characters is compared with that of the current characters. Listens on the loopback address only and never
+option's characters is compared with that of the current characters. Characters of a longer span are scored left to
+right, each knowing the ones before it, so that they have to form a word together. Listens on the loopback address only and never
 logs sentences. Needs numpy and onnxruntime.
 
 /suspects returns the offsets worth opening the IME's candidate list for: places where a character (or two adjacent
@@ -20,6 +21,7 @@ import onnxruntime as ort
 MODEL_DIR, PORT = sys.argv[1], int(sys.argv[2])
 CONTEXT = re.compile("^這句話前面已輸入的文字：「(.*)」\n", re.S)   # written by BuildQuestions in src/Program.cs
 SUSPECT_GAIN = 0.4   # log-probability gain; deliberately below what the app needs to accept a change
+SURE_GAIN = 1.5   # enough to change the sentence without asking about every candidate
 UNKNOWN = -30.0   # log-probability of a character the model does not know
 
 with open(os.path.join(MODEL_DIR, "vocab.txt"), encoding="utf-8") as f:
@@ -34,6 +36,14 @@ def token(ch):
     return vocab.get(ch.lower(), vocab["[UNK]"])
 
 
+def common(ch):
+    """Same rule as IsCommonHanzi in src/Program.cs: the app never proposes anything else."""
+    try:
+        code = ch.encode("cp950")
+    except UnicodeEncodeError:
+        return False
+    return len(code) == 2 and b"\xa4\x40" <= code <= b"\xc6\x7e"
+
 
 def load_homophones(path):
     """character -> token ids of the characters sharing one of its readings, tone included (McBopomofo's table)."""
@@ -43,25 +53,30 @@ def load_homophones(path):
             for line in f:
                 part = line.split()
                 if len(part) == 5 and part[4] == "big5" and part[0] in vocab:
-                    by_reading.setdefault(part[1], []).append(vocab[part[0]])
+                    if common(part[0]):
+                        by_reading.setdefault(part[1], []).append(vocab[part[0]])
                     readings.setdefault(part[0], []).append(part[1])
-    return {ch: np.array(sorted({i for x in rs for i in by_reading[x]})) for ch, rs in readings.items()}
+    return {ch: np.array(sorted({i for x in rs for i in by_reading.get(x, [])} | {vocab[ch]})) for ch, rs in readings.items()}
 
 
 homophones = load_homophones(os.path.join(MODEL_DIR, "..", "..", "bpmf", "BPMFBase.txt"))
 id_to_char = {i: c for c, i in vocab.items()}
 
 
-def run_masked(context, current, spans):
-    """Log-probabilities of every token at the masked characters, one row per (start, end) span."""
-    line = [vocab["[CLS]"]] + [token(c) for c in context + current] + [vocab["[SEP]"]]
+def run_masked(context, rows):
+    """Log-probabilities of every token at the characters start..end of each (sentence, start, end, filled) row: the
+    span is masked except for its first characters, which are replaced by `filled`."""
     shift = 1 + len(context)
-    ids = np.tile(np.array(line, dtype=np.int64), (len(spans), 1))
-    for r, (start, end) in enumerate(spans):
-        ids[r, shift + start:shift + end] = vocab["[MASK]"]
-    logits = session.run(None, {"input_ids": ids, "attention_mask": np.ones_like(ids), "token_type_ids": np.zeros_like(ids)})[0]
+    ids = np.full((len(rows), shift + max(len(row[0]) for row in rows) + 1), vocab["[PAD]"], dtype=np.int64)
+    mask = np.zeros_like(ids)
+    for r, (sentence, start, end, filled) in enumerate(rows):
+        line = [vocab["[CLS]"]] + [token(c) for c in context + sentence] + [vocab["[SEP]"]]
+        line[shift + start:shift + end] = [token(c) for c in filled] + [vocab["[MASK]"]] * (end - start - len(filled))
+        ids[r, :len(line)] = line
+        mask[r, :len(line)] = 1
+    logits = session.run(None, {"input_ids": ids, "attention_mask": mask, "token_type_ids": np.zeros_like(ids)})[0]
     result = []
-    for r, (start, end) in enumerate(spans):
+    for r, (_, start, end, _) in enumerate(rows):
         part = logits[r, shift + start:shift + end]
         result.append(part - np.logaddexp.reduce(part, axis=-1, keepdims=True))
     return result
@@ -71,34 +86,59 @@ def suspects(context, current):
     if not homophones:
         raise ValueError("no reading table")
     found = set()
-    for _ in range(3):   # fixing one place can reveal the next
+    sure = None   # the sentence once only doubtful changes are left
+    for _ in range(5):   # fixing one place can reveal the next
         spans = [(i, i + n) for n in (1, 2) for i in range(len(current) - n + 1)
                  if all(c in homophones for c in current[i:i + n])]
         if not spans:
             break
-        best = (SUSPECT_GAIN, None, None)
-        for (start, end), logp in zip(spans, run_masked(context, current, spans)):
-            gain, text = 0.0, ""
-            for row, ch in zip(logp, current[start:end]):
-                ids = homophones[ch]
-                top = ids[int(row[ids].argmax())]
-                gain += float(row[top] - row[vocab[ch]])
-                text += id_to_char[int(top)]
-            if gain > SUSPECT_GAIN:
-                found.update(start + i for i, (a, b) in enumerate(zip(text, current[start:end])) if a != b)
-            if gain > best[0]:
-                best = (gain, start, text)
-        if best[1] is None:
+        gains = []   # (gain, start, text)
+        pairs = []   # (start, first character, its log-probability)
+        for (start, end), logp in zip(spans, run_masked(context, [(current, a, b, "") for a, b in spans])):
+            ids = homophones[current[start]]
+            ranked = [id_to_char[int(i)] for i in ids[np.argsort(-logp[0][ids])]]
+            if end - start == 1:
+                gains.append((float(logp[0][vocab[ranked[0]]] - logp[0][vocab[current[start]]]), start, ranked[0]))
+                continue
+            second = homophones[current[start + 1]]
+            if ranked[0] == current[start] and int(second[logp[1][second].argmax()]) == vocab[current[start + 1]]:
+                continue
+            for first in dict.fromkeys(ranked[:2] + [current[start]]):
+                pairs.append((start, first, float(logp[0][vocab[first]])))
+        if pairs:
+            scored = {}
+            for (start, first, score), logp in zip(pairs, run_masked(context, [(current, a, a + 2, c) for a, c, _ in pairs])):
+                ids = homophones[current[start + 1]]
+                top = int(ids[logp[1][ids].argmax()])
+                scored.setdefault(start, []).append((score + float(logp[1][top]), first + id_to_char[top]))
+                if first == current[start]:
+                    keep = score + float(logp[1][vocab[current[start + 1]]])
+                    scored[start].append((keep, current[start:start + 2]))
+            for start, texts in scored.items():
+                keep = next(score for score, text in texts if text == current[start:start + 2])
+                score, text = max(texts)
+                gains.append((score - keep, start, text))
+        gains = [g for g in gains if g[0] > SUSPECT_GAIN]
+        if not gains:
             break
-        current = current[:best[1]] + best[2] + current[best[1] + len(best[2]):]
-    return sorted(found), current
+        for _, start, text in gains:
+            found.update(start + i for i, c in enumerate(text) if c != current[start + i])
+        gains.sort(reverse=True)
+        if gains[0][0] <= SURE_GAIN:
+            sure = current
+            break
+        changed = []   # one round takes several changes as long as they are too far apart to be one mistake
+        for gain, start, text in gains:
+            if gain > SURE_GAIN and all(abs(start - s) > 3 for s in changed):
+                current = current[:start] + text + current[start + len(text):]
+                changed.append(start)
+    return sorted(found), sure or current
 
 
 def answer(state, questions):
     match = CONTEXT.match(state)
     context = match.group(1) if match else ""
-    shift = 1 + len(context)   # [CLS] + context
-    plans, rows = {}, {}       # rows: (current sentence, start, end) -> batch row, shared between questions
+    plans, rows = {}, {}   # rows: (current sentence, start, end, filled) -> batch row, shared between questions
     for qid, q in questions.items():
         criteria = q["criteria"]
         current = criteria[q["keep"]]
@@ -111,30 +151,19 @@ def answer(state, questions):
                 plan[oid] = None
                 continue
             key = (current, diff[0], diff[-1] + 1)
-            rows.setdefault(key, len(rows))
+            for text in (current, sentence):
+                for i in range(key[1], key[2]):
+                    rows.setdefault(key + (text[key[1]:i].lower(),), len(rows))
             plan[oid] = key
         plans[qid] = plan
-    logp = {}
-    if rows:
-        width = max(len(key[0]) for key in rows) + shift + 1
-        ids = np.full((len(rows), width), vocab["[PAD]"], dtype=np.int64)
-        mask = np.zeros_like(ids)
-        for (current, start, end), r in rows.items():
-            line = [vocab["[CLS]"]] + [token(c) for c in context + current] + [vocab["[SEP]"]]
-            ids[r, :len(line)] = line
-            mask[r, :len(line)] = 1
-            ids[r, shift + start:shift + end] = vocab["[MASK]"]
-        logits = session.run(None, {"input_ids": ids, "attention_mask": mask, "token_type_ids": np.zeros_like(ids)})[0]
-        for (current, start, end), r in rows.items():
-            part = logits[r, shift + start:shift + end]
-            logp[current, start, end] = part - np.logaddexp.reduce(part, axis=-1, keepdims=True)
+    logp = dict(zip(rows, run_masked(context, list(rows)))) if rows else {}
     answers = {}
     for qid, plan in plans.items():
         criteria = questions[qid]["criteria"]
 
         def total(key, sentence):
-            return sum(float(logp[key][i, vocab[c.lower()]]) if c.lower() in vocab else UNKNOWN
-                       for i, c in enumerate(sentence[key[1]:key[2]]))
+            text = sentence[key[1]:key[2]].lower()
+            return sum(float(logp[key + (text[:i],)][i, vocab[c]]) if c in vocab else UNKNOWN for i, c in enumerate(text))
 
         oids = list(plan)
         gain = np.array([0.0 if plan[o] is None else total(plan[o], criteria[o]) - total(plan[o], plan[o][0]) for o in oids])
